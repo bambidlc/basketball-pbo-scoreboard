@@ -16,20 +16,28 @@ const STEPS = [
 ];
 
 const DRAFT_KEY = "acb-register-draft";
+const draftKey = (claim?: DirectoryClub) => (claim ? `acb-claim-draft-${claim.id}` : DRAFT_KEY);
 
-function loadDraft(initialName: string): ClubDraft {
+function loadDraft(initialName: string, claim?: DirectoryClub): ClubDraft {
   let draft: ClubDraft = { ...EMPTY_CLUB };
   try {
-    const saved = window.localStorage.getItem(DRAFT_KEY);
+    const saved = window.localStorage.getItem(draftKey(claim));
     if (saved) draft = { ...EMPTY_CLUB, ...JSON.parse(saved) };
   } catch {
     /* storage unavailable */
+  }
+  if (claim) {
+    // Activating a preloaded club: start from what the ACB already has.
+    if (!String(draft.name || "").trim()) draft.name = claim.name;
+    if (!String(draft.municipality || "").trim() && claim.municipality) draft.municipality = claim.municipality;
+    return draft;
   }
   if (!String(draft.name || "").trim() && initialName.trim()) draft.name = initialName.trim();
   return draft;
 }
 
 export function ClubRequestForm({
+  claim,
   initialName,
   clubs,
   loginCode,
@@ -37,6 +45,8 @@ export function ClubRequestForm({
   onSubmitted,
   onShowClub,
 }: {
+  /** A club preloaded by the ACB (no access email yet) that is being activated. */
+  claim?: DirectoryClub;
   initialName: string;
   clubs: DirectoryClub[];
   loginCode: boolean;
@@ -44,7 +54,7 @@ export function ClubRequestForm({
   onSubmitted: (email: string, signedIn: boolean) => void;
   onShowClub: (id: number) => void;
 }) {
-  const [club, setClub] = useState<ClubDraft>(() => loadDraft(initialName));
+  const [club, setClub] = useState<ClubDraft>(() => loadDraft(initialName, claim));
   const [step, setStep] = useState(0);
   const [email, setEmail] = useState("");
   const [email2, setEmail2] = useState("");
@@ -58,13 +68,16 @@ export function ClubRequestForm({
     clubId: number;
   } | null>(null);
 
-  const similar = useMemo(() => similarClubs(clubs, String(club.name || "")), [clubs, club.name]);
+  const similar = useMemo(
+    () => (claim ? [] : similarClubs(clubs, String(club.name || ""))),
+    [claim, clubs, club.name],
+  );
 
   const set: SetClub = (key, value) => {
     setClub((c) => {
       const next = { ...c, [key]: value };
       try {
-        window.localStorage.setItem(DRAFT_KEY, JSON.stringify(next));
+        window.localStorage.setItem(draftKey(claim), JSON.stringify(next));
       } catch {
         /* storage unavailable */
       }
@@ -113,9 +126,10 @@ export function ClubRequestForm({
         email: email.trim().toLowerCase(),
         acceptTerms: terms,
         hp,
+        ...(claim ? { clubId: claim.id } : {}),
       });
       try {
-        window.localStorage.removeItem(DRAFT_KEY);
+        window.localStorage.removeItem(draftKey(claim));
       } catch {
         /* ignore */
       }
@@ -139,17 +153,19 @@ export function ClubRequestForm({
   return (
     <div className="request">
       <button type="button" className="link-back" onClick={onCancel}>
-        <ArrowLeft /> Volver a la búsqueda
+        <ArrowLeft /> {claim ? "Volver al club" : "Volver a la búsqueda"}
       </button>
       <div className="request__head">
         <span className="request__icon">
           <Sparkles />
         </span>
         <div>
-          <h2 className="h2">Solicitar inscripción del club</h2>
+          <h2 className="h2">{claim ? `Activar ${claim.name}` : "Solicitar inscripción del club"}</h2>
           <p className="muted">
-            Complete la información de su club. Al final {loginCode ? "confirmará su email con un código y " : ""}entrará directo a crear sus equipos. La ACB revisará su
-            solicitud.
+            {claim
+              ? "Su club ya está en la lista de la ACB. Complete sus datos y escoja el email de acceso. "
+              : "Complete la información de su club. "}
+            Al final {loginCode ? "confirmará su email con un código y " : ""}entrará directo a crear sus equipos. La ACB revisará {claim ? "los datos" : "su solicitud"}.
           </p>
         </div>
       </div>
@@ -265,7 +281,16 @@ export function ClubRequestForm({
             </button>
           ) : (
             <button type="button" className="btn btn--primary btn--lg" disabled={busy} onClick={submit}>
-              {busy ? "Enviando…" : loginCode ? "Enviar solicitud y recibir código" : "Enviar solicitud y entrar"} {!busy && <Send />}
+              {busy
+                ? "Enviando…"
+                : claim
+                  ? loginCode
+                    ? "Activar club y recibir código"
+                    : "Activar club y entrar"
+                  : loginCode
+                    ? "Enviar solicitud y recibir código"
+                    : "Enviar solicitud y entrar"}{" "}
+              {!busy && <Send />}
             </button>
           )}
         </div>

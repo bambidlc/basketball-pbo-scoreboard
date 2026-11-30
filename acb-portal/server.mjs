@@ -461,6 +461,8 @@ async function buildDirectory() {
       municipality: club.municipality || "",
       state: club.state,
       review: club.review || "new",
+      // Preloaded from the ACB's 2026 lists without an access email: the club activates it from /mi-club.
+      claimed: Boolean(club.email),
       emailHint: maskEmail(club.email),
       // Only what is missing (never the values), so a club can see what to complete.
       profile: { missing: errors.length, recommended: warnings.length, items: [...errors, ...warnings].map((i) => i.message) },
@@ -485,10 +487,16 @@ async function handleClubCode(req, clubId) {
     Number.isInteger(id) && id > 0
       ? await odoo.searchRead(CLUB.model, [["id", "=", id], ["x_state", "!=", "blocked"]], ["id", "x_state", "x_email", "x_name"], { limit: 1 })
       : [];
-  if (!club || !club.x_email) throw new HttpError(404, "No encontramos ese club. Búsquelo de nuevo en la lista.");
+  if (!club) throw new HttpError(404, "No encontramos ese club. Búsquelo de nuevo en la lista.");
+  if (!club.x_email) throw unclaimed(club);
   rateLimit(`login-email:${club.x_email}`, 4, 600_000);
   await sendLoginCode(req, club);
   return { ok: true, emailHint: maskEmail(club.x_email) };
+}
+
+/** A preloaded club has no access email until someone activates it. */
+function unclaimed(club) {
+  return new HttpError(409, `«${club.x_name}» todavía no tiene email de acceso. Actívelo primero con «Activar mi club».`, { clubId: club.id, claim: true });
 }
 
 /** Opens the club's portal without an emailed code (while LOGIN_CODE_REQUIRED is off). */
@@ -514,7 +522,8 @@ async function handleClubEnter(req, clubId, body, res) {
     Number.isInteger(id) && id > 0
       ? await odoo.searchRead(CLUB.model, [["id", "=", id], ["x_state", "!=", "blocked"]], ["id", "x_state", "x_email", "x_name", "x_session_version"], { limit: 1 })
       : [];
-  if (!club || !club.x_email) throw new HttpError(404, "No encontramos ese club. Búsquelo de nuevo en la lista.");
+  if (!club) throw new HttpError(404, "No encontramos ese club. Búsquelo de nuevo en la lista.");
+  if (!club.x_email) throw unclaimed(club);
   if (!isEmail(email)) throw new HttpError(422, "Escriba el email de acceso del club.");
   if (email !== String(club.x_email).trim().toLowerCase()) {
     throw new HttpError(403, `Ese no es el email de acceso del club (${maskEmail(club.x_email)}). Revíselo o llame a la ACB.`);
@@ -523,6 +532,65 @@ async function handleClubEnter(req, clubId, body, res) {
 }
 
 // ------------------------------------------------------------- handlers
+/** Tells the ACB about a new club request or an activated preloaded club. */
+function notifyClubRequest(req, values, email, activated) {
+  if (!NOTIFY_EMAIL) return;
+  const row = (label, value) => (value ? `<tr><td style="padding:4px 12px 4px 0;color:#5b6483">${label}</td><td style="padding:4px 0"><b>${escapeHtml(value)}</b></td></tr>` : "");
+  const title = activated ? "Club activado en el portal" : "Nueva solicitud de club";
+  sendMail({
+    to: NOTIFY_EMAIL,
+    subject: `[ACB 2027] ${activated ? "Club activado" : "Nueva solicitud de club"}: ${values.x_name}`,
+    html: emailLayout(
+      title,
+      `${activated ? `<p style="font-size:14px">Alguien activó este club de la lista de clubes 2026 y escogió su email de acceso. Confirme que representa al club.</p>` : ""}<table style="font-size:14px;border-collapse:collapse">${row("Club", values.x_name)}${row("Municipio", values.x_municipality)}${row("Presidente", values.x_president_name)}${row("Contacto", values.x_contact_name)}${row("Teléfono", values.x_contact_phone || values.x_phone)}${row("Email de acceso", email)}</table>
+           <p style="font-size:13px;color:#5b6483;margin-top:16px">Revísela en Odoo → ACB Inscripciones → Clubes (filtro «Solicitudes nuevas») y márquela como «Verificado por la ACB».</p>`,
+      req,
+    ),
+  }).catch((error) => console.warn("[mail] ACB notice:", error.message));
+}
+
+/**
+ * "Activar mi club": a club preloaded from the ACB's 2026 lists (no access email
+ * yet) gets its profile and access email, then enters like a new request. The
+ * ACB is notified and the club goes back to "Solicitud nueva" for review.
+ */
+async function claimClub(req, res, clubId, email, values) {
+  const notFound = new HttpError(404, "No encontramos ese club. Búsquelo de nuevo en la lista.");
+  if (!Number.isInteger(clubId) || clubId <= 0) throw notFound;
+  const fields = ["id", "x_state", "x_email", "x_name", "x_session_version"];
+  const [club] = await odoo.searchRead(CLUB.model, [["id", "=", clubId], ["x_state", "!=", "blocked"]], fields, { limit: 1 });
+  if (!club) throw notFound;
+  if (club.x_email) {
+    throw new HttpError(409, `«${club.x_name}» ya fue activado. Entre desde su página con el email de acceso del club (${maskEmail(club.x_email)}).`, { clubId: club.id });
+  }
+  const [owner] = await odoo.searchRead(CLUB.model, [["x_email", "=", email]], ["id", "x_name"], { limit: 1 });
+  if (owner) throw new HttpError(409, `Ese email ya es el acceso de «${owner.x_name}». Use otro email para este club.`);
+  const key = normName(values.x_name);
+  const others = await odoo.searchRead(CLUB.model, [["x_state", "!=", "blocked"], ["id", "!=", club.id]], ["id", "x_name"]);
+  const sameName = others.find((row) => normName(row.x_name) === key);
+  if (sameName) {
+    throw new HttpError(409, `Ya hay otro club llamado «${sameName.x_name}» en el portal. Deje el nombre de su club como estaba o llame a la ACB.`, { clubId: sameName.id });
+  }
+  // Bumping the session version signs out any session left from an earlier activation the ACB undid.
+  const version = (club.x_session_version || 0) + 1;
+  await odoo.write(CLUB.model, [club.id], {
+    ...values,
+    x_email: email,
+    x_state: "pending",
+    x_review: "new",
+    x_terms_accepted: true,
+    x_terms_accepted_on: odooDateTime(now()),
+    x_session_version: version,
+  });
+  sessionCache.delete(club.id);
+  invalidateDirectory();
+  notifyClubRequest(req, { ...values, x_name: values.x_name || club.x_name }, email, true);
+  const claimed = { ...club, x_email: email, x_name: values.x_name || club.x_name, x_state: "pending", x_session_version: version };
+  if (!REQUIRE_CODE) return { ...(await signInDirect(req, res, claimed)), email };
+  await sendLoginCode(req, claimed);
+  return { ok: true, next: "verify", email };
+}
+
 async function handleRegister(req, body, res) {
   rateLimit(`register:${clientIp(req)}`, 6, 3600_000);
   if (body.hp) {
@@ -539,14 +607,16 @@ async function handleRegister(req, body, res) {
 
   const values = toOdoo(CLUB, data);
   values.x_court_dates_text = courtDatesText(values.x_court_dates);
+  if (body.clubId !== undefined && body.clubId !== null && body.clubId !== "") return claimClub(req, res, Number(body.clubId), email, values);
   const [existing] = await odoo.searchRead(CLUB.model, [["x_email", "=", email]], ["id", "x_state", "x_email", "x_name", "x_session_version"], { limit: 1 });
   const key = normName(values.x_name);
-  const others = await odoo.searchRead(CLUB.model, [["x_state", "!=", "blocked"], ["x_email", "!=", email]], ["id", "x_name"]);
+  const others = await odoo.searchRead(CLUB.model, [["x_state", "!=", "blocked"], ["x_email", "!=", email]], ["id", "x_name", "x_email"]);
   const sameName = others.find((row) => normName(row.x_name) === key);
   if (sameName) {
-    throw new HttpError(409, `«${sameName.x_name}» ya está registrado en el portal. Búsquelo en la lista y entre desde allí.`, {
-      clubId: sameName.id,
-    });
+    const message = sameName.x_email
+      ? `«${sameName.x_name}» ya está registrado en el portal. Búsquelo en la lista y entre desde allí.`
+      : `«${sameName.x_name}» ya está en la lista de clubes de la ACB. Ábralo y use «Activar mi club».`;
+    throw new HttpError(409, message, { clubId: sameName.id });
   }
   let club = existing;
   if (!existing) {
@@ -560,19 +630,7 @@ async function handleRegister(req, body, res) {
       x_session_version: 0,
     });
     club = { id, x_email: email, x_name: values.x_name, x_state: "pending" };
-    if (NOTIFY_EMAIL) {
-      const row = (label, value) => (value ? `<tr><td style="padding:4px 12px 4px 0;color:#5b6483">${label}</td><td style="padding:4px 0"><b>${escapeHtml(value)}</b></td></tr>` : "");
-      sendMail({
-        to: NOTIFY_EMAIL,
-        subject: `[ACB 2027] Nueva solicitud de club: ${values.x_name}`,
-        html: emailLayout(
-          "Nueva solicitud de club",
-          `<table style="font-size:14px;border-collapse:collapse">${row("Club", values.x_name)}${row("Municipio", values.x_municipality)}${row("Presidente", values.x_president_name)}${row("Contacto", values.x_contact_name)}${row("Teléfono", values.x_contact_phone || values.x_phone)}${row("Email de acceso", email)}</table>
-           <p style="font-size:13px;color:#5b6483;margin-top:16px">Revísela en Odoo → ACB Inscripciones → Clubes (filtro «Solicitudes nuevas») y márquela como «Verificado por la ACB».</p>`,
-          req,
-        ),
-      }).catch((error) => console.warn("[mail] ACB notice:", error.message));
-    }
+    notifyClubRequest(req, values, email, false);
   } else if (existing.x_state === "pending") {
     await odoo.write(CLUB.model, [existing.id], { ...values, x_terms_accepted: true, x_terms_accepted_on: odooDateTime(now()) });
     club = { ...existing, x_name: values.x_name || existing.x_name };

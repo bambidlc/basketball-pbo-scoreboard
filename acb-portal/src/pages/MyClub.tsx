@@ -11,6 +11,7 @@ import {
   CircleAlert,
   CircleCheck,
   Clock3,
+  KeyRound,
   Mail,
   Phone,
   Plus,
@@ -125,6 +126,12 @@ function Avatar({ club, large }: { club: Pick<DirectoryClub, "id" | "name">; lar
 }
 
 function StatusBadge({ club }: { club: DirectoryClub }) {
+  if (!club.claimed)
+    return (
+      <span className="mc-badge mc-badge--warn">
+        <KeyRound /> Sin activar
+      </span>
+    );
   if (club.state === "pending")
     return (
       <span className="mc-badge mc-badge--warn">
@@ -177,10 +184,16 @@ function ClubRow({ club, query, onOpen }: { club: DirectoryClub; query: string; 
           <Highlight text={club.municipality || "Municipio sin indicar"} query={query} />
         </span>
         <span className="club-row__chips">
-          <span className={`mc-chip ${pending ? "mc-chip--warn" : "mc-chip--ok"}`}>
-            {pending ? <CircleAlert /> : <CircleCheck />}
-            {pending ? `Perfil: ${pending} ${pending === 1 ? "pendiente" : "pendientes"}` : "Perfil completo"}
-          </span>
+          {club.claimed ? (
+            <span className={`mc-chip ${pending ? "mc-chip--warn" : "mc-chip--ok"}`}>
+              {pending ? <CircleAlert /> : <CircleCheck />}
+              {pending ? `Perfil: ${pending} ${pending === 1 ? "pendiente" : "pendientes"}` : "Perfil completo"}
+            </span>
+          ) : (
+            <span className="mc-chip mc-chip--warn">
+              <KeyRound /> Listo para activar
+            </span>
+          )}
           <span className={`mc-chip ${teamsDone ? "mc-chip--ok" : club.teams.total ? "mc-chip--info" : "mc-chip--muted"}`}>
             <Users />
             {teamsLine(club.teams)}
@@ -302,7 +315,7 @@ function SearchView({
               ? "Cargando clubes…"
               : query
                 ? `${results.length} de ${total} ${total === 1 ? "club" : "clubes"}`
-                : `${total} ${total === 1 ? "club inscrito" : "clubes inscritos"} en el portal`}
+                : `${total} ${total === 1 ? "club" : "clubes"} en el portal`}
           </span>
           <button type="button" className="mc-list__refresh" onClick={reload} disabled={loading} aria-label="Actualizar lista" title="Actualizar lista">
             <RefreshCw className={loading ? "spin" : ""} />
@@ -326,7 +339,7 @@ function SearchView({
             <Building2 />
             {total ? (
               <p>
-                No encontramos <b>«{query}»</b> entre los clubes inscritos. Revise cómo lo escribió o pruebe con el municipio.
+                No encontramos <b>«{query}»</b> entre los clubes del portal. Revise cómo lo escribió o pruebe con el municipio.
               </p>
             ) : (
               <p>
@@ -374,7 +387,19 @@ function SearchView({
   );
 }
 
-function ClubView({ club, loading, loginCode, onBack }: { club: DirectoryClub | undefined; loading: boolean; loginCode: boolean; onBack: () => void }) {
+function ClubView({
+  club,
+  loading,
+  loginCode,
+  onBack,
+  onClaim,
+}: {
+  club: DirectoryClub | undefined;
+  loading: boolean;
+  loginCode: boolean;
+  onBack: () => void;
+  onClaim: (id: number) => void;
+}) {
   const [sent, setSent] = useState<string>("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
@@ -457,14 +482,16 @@ function ClubView({ club, loading, loginCode, onBack }: { club: DirectoryClub | 
           <section className="mc-status" aria-label="Estado de la inscripción">
             <div className="mc-status__title">Estado de la inscripción</div>
             <ul className="mc-checks">
-              <StatusItem tone="ok" title="Club registrado">
-                Ya está en el portal de la ACB.
+              <StatusItem tone="ok" title={club.claimed ? "Club registrado" : "Club en la lista de la ACB"}>
+                {club.claimed ? "Ya está en el portal de la ACB." : "Participó en el Torneo 2026. Ya está en el portal, listo para activar."}
               </StatusItem>
-              <StatusItem tone={club.state === "active" ? "ok" : "warn"} title="Acceso por email">
-                {club.state === "active" ? `Confirmado · ${club.emailHint}` : `Sin confirmar · ${club.emailHint}`}
+              <StatusItem tone={club.claimed && club.state === "active" ? "ok" : "warn"} title="Acceso por email">
+                {!club.claimed ? "Sin activar: todavía no tiene email de acceso" : club.state === "active" ? `Confirmado · ${club.emailHint}` : `Sin confirmar · ${club.emailHint}`}
               </StatusItem>
-              <StatusItem tone={club.profile.missing + club.profile.recommended ? "warn" : "ok"} title="Perfil del club">
-                {club.profile.missing
+              <StatusItem tone={!club.claimed || club.profile.missing + club.profile.recommended ? "warn" : "ok"} title="Perfil del club">
+                {!club.claimed
+                  ? "Se completa al activar el club"
+                  : club.profile.missing
                   ? club.profile.missing === 1 ? "Falta 1 dato requerido" : `Faltan ${club.profile.missing} datos requeridos`
                   : club.profile.recommended
                     ? `${club.profile.recommended === 1 ? "Falta 1 dato" : `Faltan ${club.profile.recommended} datos`} (póliza, cancha o fechas)`
@@ -494,7 +521,25 @@ function ClubView({ club, loading, loginCode, onBack }: { club: DirectoryClub | 
           </section>
 
           <section className="mc-access" aria-label="Entrar al portal del club">
-            {!loginCode ? (
+            {!club.claimed ? (
+              <div className="mc-access__form">
+                <span className="mc-access__icon">
+                  <KeyRound />
+                </span>
+                <div className="h3">¿Es su club? Actívelo</div>
+                <p>
+                  <b>{club.name}</b> ya está en la lista de clubes de la ACB. Complete los datos del club y escoja el email de acceso; luego entrará directo a
+                  inscribir sus equipos.
+                </p>
+                <button type="button" className="btn btn--primary btn--lg btn--block" onClick={() => onClaim(club.id)}>
+                  Activar mi club <ArrowRight />
+                </button>
+                <p className="small mc-access__help">
+                  Solo una persona del club debe activarlo. ¿Ya alguien lo activó o tiene dudas? Llame a la ACB (Prof. Bobby Ramírez) al{" "}
+                  <a href="tel:+17876324848">787-632-4848</a>.
+                </p>
+              </div>
+            ) : !loginCode ? (
               <form
                 className="mc-access__form"
                 onSubmit={(e) => {
@@ -657,19 +702,41 @@ export function MyClub() {
         />
       </div>
     );
+  } else if (view === "request" && clubId && (!selected || selected.claimed)) {
+    // "Activar" only applies to a preloaded club: wait for the list, or show the club (already activated / gone).
+    content = (
+      <ClubView
+        club={selected}
+        loading={!clubs || loading}
+        loginCode={loginCode}
+        onBack={() => go()}
+        onClaim={(id) => go({ solicitar: "1", club: String(id) })}
+      />
+    );
   } else if (view === "request") {
+    const claim = selected && !selected.claimed ? selected : undefined;
     content = (
       <ClubRequestForm
+        key={claim ? `claim-${claim.id}` : "new"}
+        claim={claim}
         initialName={params.get("nombre") || query}
         clubs={clubs || []}
-        onCancel={() => go()}
+        onCancel={() => (clubId ? go({ club: String(clubId) }) : go())}
         loginCode={loginCode}
         onSubmitted={(value, signedIn) => (signedIn ? enterPortal() : go({ email: value, nuevo: "1" }))}
         onShowClub={(id) => go({ club: String(id) })}
       />
     );
   } else if (view === "club") {
-    content = <ClubView club={selected} loading={!clubs || loading} loginCode={loginCode} onBack={() => go()} />;
+    content = (
+      <ClubView
+        club={selected}
+        loading={!clubs || loading}
+        loginCode={loginCode}
+        onBack={() => go()}
+        onClaim={(id) => go({ solicitar: "1", club: String(id) })}
+      />
+    );
   } else {
     content = (
       <SearchView

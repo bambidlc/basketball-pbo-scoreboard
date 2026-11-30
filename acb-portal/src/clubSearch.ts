@@ -75,6 +75,7 @@ export function hueFor(id: number) {
 /** What the club still has to do, in plain words (most important first). */
 export function pendingSteps(club: DirectoryClub) {
   const out: string[] = [];
+  if (!club.claimed) return ["Activar el club: completar sus datos y escoger el email de acceso", "Crear sus equipos"];
   if (club.state === "pending") out.push("Confirmar el email de acceso");
   out.push(...(club.profile.items || []));
   if (!club.teams.total) out.push("Crear sus equipos");

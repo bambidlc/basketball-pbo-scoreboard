@@ -49,6 +49,8 @@ export type DirectoryClub = {
   municipality: string;
   state: "pending" | "active";
   review: "new" | "verified";
+  /** False for clubs preloaded from the ACB's 2026 lists that nobody has activated yet (no access email). */
+  claimed: boolean;
   emailHint: string;
   profile: { missing: number; recommended: number; items: string[] };
   teams: { total: number; draft: number; changes: number; submitted: number; approved: number };
