@@ -3,7 +3,6 @@ import { Link, navigate, useLocation } from "./router";
 import { Footer, TopBar } from "./components/Brand";
 import { Toasts } from "./components/ui";
 import { PortalLayout } from "./portal";
-import { Landing } from "./pages/Landing";
 import { MyClub } from "./pages/MyClub";
 import { Dashboard } from "./pages/Dashboard";
 import { ClubProfile } from "./pages/ClubProfile";
@@ -12,9 +11,9 @@ import { PrintDocs } from "./pages/PrintDocs";
 
 export function App() {
   const { path, search } = useLocation();
-  const legacy = path === "/registro" || path === "/entrar";
+  // "/" was the information page; old links (emails, printed flyers, the Odoo site) land on Mi club.
+  const legacy = path === "/" || path === "/registro" || path === "/entrar";
 
-  // Old links (emails, printed flyers, the Odoo site) land on the unified page.
   useEffect(() => {
     if (!legacy) return;
     const params = new URLSearchParams(search);
@@ -25,7 +24,6 @@ export function App() {
 
   useEffect(() => {
     const titles: Record<string, string> = {
-      "/": "Inscripción ACB 2027 · Torneo #30",
       "/mi-club": "Mi club · Portal ACB 2027",
       "/portal": "Mis equipos · Portal ACB 2027",
       "/portal/club": "Perfil del club · Portal ACB 2027",
@@ -36,8 +34,7 @@ export function App() {
   let page;
   const teamPrint = /^\/portal\/equipo\/(\d+)\/imprimir$/.exec(path);
   const team = /^\/portal\/equipo\/(\d+)$/.exec(path);
-  if (path === "/") page = <Landing />;
-  else if (path === "/mi-club") page = <MyClub />;
+  if (path === "/mi-club") page = <MyClub />;
   else if (legacy) page = null;
   else if (path === "/portal") page = <PortalLayout><Dashboard /></PortalLayout>;
   else if (path === "/portal/club") page = <PortalLayout><ClubProfile /></PortalLayout>;
@@ -51,7 +48,7 @@ export function App() {
           <div style={{ textAlign: "center" }}>
             <div className="display">Página no encontrada</div>
             <p className="lead">
-              <Link to="/">Volver al inicio</Link>
+              <Link to="/mi-club">Ir a Mi club</Link>
             </p>
           </div>
         </div>

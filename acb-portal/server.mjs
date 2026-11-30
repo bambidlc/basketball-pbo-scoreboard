@@ -1123,6 +1123,13 @@ const server = createServer(async (req, res) => {
       res.end();
       return;
     }
+    if (path === "/") {
+      // The portal starts at Mi club (the old information page was retired).
+      const query = (req.url || "").slice(path.length);
+      res.writeHead(302, { Location: `/mi-club${query}`, "Cache-Control": "no-cache" });
+      res.end();
+      return;
+    }
     await serveStatic(req, res);
     return;
   }

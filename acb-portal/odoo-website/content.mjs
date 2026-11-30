@@ -277,7 +277,7 @@ function personCard(p, { dark = false } = {}) {
 // ------------------------------------------------------------------ chrome
 export function topbar({ active, portal, logo }) {
   const nav = TOP_NAV.map((n) => `<a href="${contentHref(n.href)}"${n.href.split("#")[0] === active ? ' aria-current="page"' : ""}>${esc(n.label)}</a>`).join("");
-  return `<div class="acbw-top"><div class="acbw-top__inner"><a class="acbw-brand" href="${contentHref("/")}"><img src="${esc(logo)}" alt="ACB" width="46" height="39"/><span><b>ACB Puerto Rico</b><small>Torneo #30 · 2027</small></span></a><a class="acbw-btn acbw-btn--orange acbw-btn--sm acbw-top__cta" href="${esc(portal)}">Carnet</a><nav class="acbw-nav" aria-label="Principal">${nav}<a class="acbw-btn acbw-btn--orange acbw-btn--sm" href="${esc(portal)}">Carnet del equipo</a></nav></div></div>`;
+  return `<div class="acbw-top"><div class="acbw-top__inner"><a class="acbw-brand" href="${contentHref("/")}"><img src="${esc(logo)}" alt="ACB" width="46" height="39"/><span><b>ACB Puerto Rico</b><small>Torneo #30 · 2027</small></span></a><a class="acbw-btn acbw-btn--orange acbw-btn--sm acbw-top__cta" href="${esc(portal)}/mi-club">Carnet</a><nav class="acbw-nav" aria-label="Principal">${nav}<a class="acbw-btn acbw-btn--orange acbw-btn--sm" href="${esc(portal)}/mi-club">Carnet del equipo</a></nav></div></div>`;
 }
 
 export function footer({ portal, logo }) {
@@ -286,7 +286,7 @@ export function footer({ portal, logo }) {
     .join("");
   return `<footer class="acbw-footer"><div class="acbw-wrap"><div class="acbw-footer__grid">
     <div><div class="acbw-footer__brand"><img src="${esc(logo)}" alt="ACB" width="52" height="44"/><b>Asociación de Clubes de Baloncesto de Puerto Rico (ACB)</b></div><p>Torneo #30 · Temporada 2027. Baloncesto de Clubes en Puerto Rico, categorías 6 a 19 años.</p><a class="acbw-contact" style="color:#fff" href="${FACEBOOK_URL}" target="_blank" rel="noopener">${icon("facebook")} Facebook · Liga ACB PR</a></div>
-    <div><h4>Torneo</h4><ul><li><a href="${contentHref("/inscripcion")}">Inscripción 2027</a></li><li><a href="${contentHref("/itinerarios")}">Itinerarios y calendario</a></li><li><a href="${contentHref("/secciones-y-divisiones")}">ACB Regular y ACB Alternativo</a></li><li><a href="/canchas#directorio">Canchas</a></li><li><a href="${contentHref("/documentos")}">Documentos</a></li><li><a href="${contentHref("/reglamento")}">Reglamento</a></li><li><a href="${esc(portal)}">Carnet del equipo</a></li></ul></div>
+    <div><h4>Torneo</h4><ul><li><a href="${contentHref("/inscripcion")}">Inscripción 2027</a></li><li><a href="${contentHref("/itinerarios")}">Itinerarios y calendario</a></li><li><a href="${contentHref("/secciones-y-divisiones")}">ACB Regular y ACB Alternativo</a></li><li><a href="/canchas#directorio">Canchas</a></li><li><a href="${contentHref("/documentos")}">Documentos</a></li><li><a href="${contentHref("/reglamento")}">Reglamento</a></li><li><a href="${esc(portal)}/mi-club">Carnet del equipo</a></li></ul></div>
     <div><h4>Contactos</h4><ul>${CONTACTOS.map((p) => `<li><b style="color:#fff">${esc(p.name)}</b><br/>${esc(p.role)} · <a href="${telHref(p.phone)}">${esc(p.phone)}</a></li>`).join("")}</ul></div>
     <div><h4>Fechas clave</h4><ul>${dates}</ul></div>
   </div><div class="acbw-footer__bottom"><span>© 2027 Asociación de Clubes de Baloncesto de Puerto Rico (ACB)</span><span>acbpr.com</span></div></div></footer>`;

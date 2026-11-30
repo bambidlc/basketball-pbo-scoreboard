@@ -66,7 +66,7 @@ export function TopBar({ clubName, children }: { clubName?: string; children?: R
   return (
     <header className="topbar">
       <div className="wrap topbar__inner">
-        <Link to={clubName ? "/portal" : "/"} className="brand" aria-label="Portal ACB">
+        <Link to={clubName ? "/portal" : "/mi-club"} className="brand" aria-label="Portal ACB">
           <img src="/acb-logo-256.png" alt="" width={46} height={39} />
           <span className="brand__text">
             <span className="brand__title">Inscripción ACB</span>
@@ -94,11 +94,6 @@ export function TopBar({ clubName, children }: { clubName?: string; children?: R
             </>
           ) : (
             <>
-              {path !== "/" && (
-                <Link to="/" className="topbar__link">
-                  Información
-                </Link>
-              )}
               <Link to="/mi-club" className="btn btn--primary btn--sm" aria-current={path === "/mi-club" ? "page" : undefined}>
                 <Search /> Mi club
               </Link>

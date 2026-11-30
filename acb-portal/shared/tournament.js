@@ -157,8 +157,8 @@ export const CALENDAR = [
     group: "Categorías 6 a 13 años ACB Regular y ACB Alternativo",
     phases: [
       { phase: "Serie regular", dates: ["2027-02-06", "2027-02-07", "2027-02-13", "2027-02-14", "2027-02-15", "2027-02-20", "2027-02-21", "2027-02-27", "2027-02-28", "2027-03-06", "2027-03-07"], note: "Lunes 15 de febrero es feriado" },
-      { phase: "Series postemporada", dates: ["2027-03-13", "2027-03-14", "2027-03-20"] },
-      { phase: "Final Four (6 a 13 ACB Regular)", dates: ["2027-03-21"] },
+      { phase: "Series postemporada", dates: ["2027-03-13", "2027-03-14"] },
+      { phase: "Final Four (6 a 13 ACB Regular)", dates: ["2027-03-20", "2027-03-21"] },
       { phase: "Finales (6 a 13 ACB Regular)", dates: ["2027-04-02", "2027-04-03", "2027-04-04"] },
       { phase: "Finales ACB Alternativo", dates: ["2027-04-10", "2027-04-11"] },
     ],
