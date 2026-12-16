@@ -77,27 +77,78 @@ export const SCHEDULE_PREFS = [
   { value: "pm", label: "PM (después del mediodía)" },
 ];
 
-export const UNIFORM_COLORS = [
-  { name: "Blanco", hex: "#FFFFFF" },
-  { name: "Negro", hex: "#111111" },
-  { name: "Gris", hex: "#8A8F98" },
-  { name: "Plata", hex: "#C7CCD4" },
-  { name: "Azul Marino", hex: "#14213D" },
-  { name: "Azul Royal", hex: "#1D4ED8" },
-  { name: "Azul Celeste", hex: "#60A5FA" },
-  { name: "Turquesa", hex: "#14B8A6" },
-  { name: "Verde Kelly", hex: "#16A34A" },
-  { name: "Verde Oscuro", hex: "#14532D" },
-  { name: "Verde Lima", hex: "#84CC16" },
-  { name: "Amarillo", hex: "#FACC15" },
-  { name: "Dorado", hex: "#C9A227" },
-  { name: "Anaranjado", hex: "#F26A1B" },
-  { name: "Rojo", hex: "#DC2626" },
-  { name: "Vino", hex: "#7F1D1D" },
-  { name: "Rosado", hex: "#EC4899" },
-  { name: "Morado", hex: "#7C3AED" },
-  { name: "Marrón", hex: "#78350F" },
+// The official color chart ("carta de colores"), the same one the PBO club form uses.
+// Order and names follow the printed chart; values are stored as "Nombre (#HEX)".
+export const UNIFORM_COLOR_GROUPS = [
+  {
+    group: "Neutros y grises",
+    colors: [
+      { name: "Negro", hex: "#000000" },
+      { name: "Gris Charcoal", hex: "#3F4A4C" },
+      { name: "Gris Platiado", hex: "#677378" },
+      { name: "Gris Claro", hex: "#9BA9B1" },
+      { name: "Blanco", hex: "#FEFEFE" },
+    ],
+  },
+  {
+    group: "Verdes",
+    colors: [
+      { name: "Verde Oscuro", hex: "#00471D" },
+      { name: "Verde Boston", hex: "#039132" },
+      { name: "Teal", hex: "#0FC099" },
+      { name: "Verde Neón", hex: "#A5EA53" },
+    ],
+  },
+  {
+    group: "Azules",
+    colors: [
+      { name: "Navy", hex: "#2D345A" },
+      { name: "Azul", hex: "#253899" },
+      { name: "Royal", hex: "#103FE7" },
+      { name: "Cyan", hex: "#0090FE" },
+      { name: "Ocean Blue", hex: "#198ECE" },
+      { name: "Azul Celeste", hex: "#4FD1FD" },
+      { name: "Azul Victory", hex: "#90C3E2" },
+      { name: "Azul Cielo", hex: "#9AE2FA" },
+    ],
+  },
+  {
+    group: "Rojos, morados y rosados",
+    colors: [
+      { name: "Marrón", hex: "#471E0B" },
+      { name: "Rojo", hex: "#EC100D" },
+      { name: "Morado", hex: "#430A75" },
+      { name: "Violeta", hex: "#721D80" },
+      { name: "Cardinal", hex: "#672748" },
+      { name: "Magenta", hex: "#F30781" },
+      { name: "Rosado Fucsia", hex: "#F902A2" },
+      { name: "Rosado Neón", hex: "#FF1979" },
+      { name: "Rosado", hex: "#F6A1B4" },
+    ],
+  },
+  {
+    group: "Naranjas, amarillos y dorados",
+    colors: [
+      { name: "Orange Neón", hex: "#E45B01" },
+      { name: "Orange", hex: "#F79D2E" },
+      { name: "Amarillo Gold", hex: "#FFCC02" },
+      { name: "Amarillo Pollito", hex: "#FFF100" },
+      { name: "Dorado", hex: "#C0AA20" },
+      { name: "Vegas Gold", hex: "#D6B568" },
+    ],
+  },
 ];
+
+/**
+ * Every color of the chart, in the order of the printed chart (two rows of 16).
+ * @type {{ name: string, hex: string }[]}
+ */
+export const UNIFORM_COLORS = [
+  "Negro", "Gris Charcoal", "Gris Platiado", "Gris Claro", "Verde Oscuro", "Verde Boston", "Teal", "Verde Neón",
+  "Navy", "Azul", "Royal", "Cyan", "Ocean Blue", "Azul Celeste", "Azul Victory", "Azul Cielo",
+  "Marrón", "Rojo", "Morado", "Violeta", "Cardinal", "Magenta", "Rosado Fucsia", "Rosado Neón",
+  "Rosado", "Orange Neón", "Orange", "Amarillo Gold", "Amarillo Pollito", "Dorado", "Vegas Gold", "Blanco",
+].flatMap((name) => UNIFORM_COLOR_GROUPS.flatMap((g) => g.colors).filter((c) => c.name === name));
 
 export const KEY_DATES = [
   {

@@ -40,7 +40,8 @@ import {
   teamCosts,
   teamLabel,
 } from "./shared/tournament.js";
-import { isEmail, parseCourtDates, validateClub, validateTeam } from "./shared/validation.js";
+import { accessEmails, clubManagers, isEmail, parseCourtDates, parseManagers, validateClub, validateTeam } from "./shared/validation.js";
+import { normName, similarClubs } from "./shared/clubMatch.js";
 
 const ROOT = fileURLToPath(new URL(".", import.meta.url));
 const DIST = join(ROOT, "dist");
@@ -52,7 +53,8 @@ const REQUIRE_CODE = env.LOGIN_CODE_REQUIRED === "1";
 const MAIL_FROM = env.MAIL_FROM || "ACB Inscripciones <info@pbopr.com>";
 const NOTIFY_EMAIL = (env.ACB_NOTIFY_EMAIL || "").trim();
 const SECRET = env.SESSION_SECRET || createHmac("sha256", String(env.ODOO_API_KEY || "")).update("acb-portal-session-v1").digest("hex");
-const SESSION_DAYS = 14;
+// Long, rolling sessions: a club that keeps using the portal never gets signed out mid-season.
+const SESSION_DAYS = 90;
 const CODE_MINUTES = 15;
 const MAX_CODE_ATTEMPTS = 5;
 const MAX_TEAMS_PER_CLUB = 40;
@@ -101,15 +103,6 @@ function maskEmail(email) {
   return `${local.slice(0, local.length > 3 ? 2 : 1)}•••@${domain}`;
 }
 
-/** Club names compared without accents, case, spaces or punctuation. */
-function normName(value) {
-  return String(value || "")
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]/g, "");
-}
-
 function isHttps(req) {
   return String(req.headers["x-forwarded-proto"] || "").includes("https");
 }
@@ -155,31 +148,50 @@ function sessionCookie(req, value, maxAgeSeconds) {
   return parts.join("; ");
 }
 
-function issueSession(req, club) {
-  const payload = b64url(JSON.stringify({ c: club.id, v: club.x_session_version || 0, e: Date.now() + SESSION_DAYS * 86400_000 }));
+/** `email` is the person who signed in (one of the club's encargados). */
+function issueSession(req, club, email = "") {
+  const payload = b64url(
+    JSON.stringify({ c: club.id, v: club.x_session_version || 0, e: Date.now() + SESSION_DAYS * 86400_000, i: Date.now(), m: String(email || "").slice(0, 120) }),
+  );
   return sessionCookie(req, `${payload}.${sign(payload)}`, SESSION_DAYS * 86400);
+}
+
+function readSession(req) {
+  const raw = readCookies(req).acb_session || "";
+  const [payload, signature] = raw.split(".");
+  if (!payload || !signature || !safeEqual(sign(payload), signature)) return null;
+  try {
+    const data = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+    return data && data.c ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Slides the 90 days forward once a day, so an active club is never asked to sign in again. */
+function refreshSession(req, res) {
+  const data = readSession(req);
+  if (!data || data.e < Date.now() || Date.now() - (data.i || 0) < 86400_000) return;
+  res.setHeader("Set-Cookie", issueSession(req, { id: data.c, x_session_version: data.v || 0 }, data.m));
 }
 
 const sessionCache = new Map();
 async function requireClub(req) {
-  const raw = readCookies(req).acb_session || "";
-  const [payload, signature] = raw.split(".");
-  if (!payload || !signature || !safeEqual(sign(payload), signature)) throw new HttpError(401, "Inicie sesión para continuar.");
-  let data;
-  try {
-    data = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
-  } catch {
-    throw new HttpError(401, "Sesión inválida.");
-  }
-  if (!data.c || data.e < Date.now()) throw new HttpError(401, "Su sesión expiró. Entre de nuevo.");
+  const data = readSession(req);
+  if (!data) throw new HttpError(401, "Inicie sesión para continuar.");
+  if (data.e < Date.now()) throw new HttpError(401, "Su sesión expiró. Entre de nuevo.");
   let cached = sessionCache.get(data.c);
   if (!cached || cached.at < Date.now() - 30_000) {
-    const [club] = await odoo.read(CLUB.model, [data.c], ["x_state", "x_session_version"]);
-    cached = { at: Date.now(), state: club?.x_state, version: club?.x_session_version || 0, exists: Boolean(club) };
+    const [club] = await odoo.read(CLUB.model, [data.c], ["x_state", "x_session_version", "x_email", "x_access_emails"]);
+    cached = { at: Date.now(), state: club?.x_state, version: club?.x_session_version || 0, exists: Boolean(club), emails: club ? accessList(club) : [] };
     sessionCache.set(data.c, cached);
   }
   if (!cached.exists || cached.state === "blocked" || cached.version !== (data.v || 0)) {
     throw new HttpError(401, "Su acceso no está disponible. Comuníquese con la ACB.");
+  }
+  // An encargado who was removed from the club loses access right away, not when the cookie expires.
+  if (data.m && cached.emails.length && !cached.emails.includes(String(data.m).toLowerCase())) {
+    throw new HttpError(401, "Su email ya no está entre los encargados de este club. Pida a un encargado que lo añada de nuevo.");
   }
   return data.c;
 }
@@ -241,7 +253,8 @@ function toOdoo(model, data) {
         values[field.name] = field.selection.some(([v]) => v === value) ? value : false;
         break;
       case "text":
-        if (field.json) values[field.name] = JSON.stringify(cleanCourtDates(value));
+        if (field.json === "managers") values[field.name] = JSON.stringify(parseManagers(value));
+        else if (field.json) values[field.name] = JSON.stringify(cleanCourtDates(value));
         else values[field.name] = clean(value, field.max || 4000) || false;
         break;
       default: {
@@ -293,6 +306,34 @@ function emailLayout(title, inner, req) {
 
 const escapeHtml = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
+// What the outgoing email looked like the last times we tried: /api/health reports it,
+// so "are the emails going out?" has an answer without opening Odoo.
+const mailHealth = { sent: 0, failed: 0, lastOkAt: null, lastErrorAt: null, lastError: "" };
+
+function mailStatus() {
+  if (DEV_CODES) return "dev";
+  if (!mailHealth.sent && !mailHealth.failed) return "unknown";
+  return (mailHealth.lastOkAt || 0) >= (mailHealth.lastErrorAt || 0) ? "ok" : "failing";
+}
+
+/** Odoo deletes a sent email (auto_delete) and keeps a failed one in state "exception". */
+async function checkDelivery(id) {
+  try {
+    const [mail] = await odoo.searchRead("mail.mail", [["id", "=", id]], ["state", "failure_reason"], { limit: 1 });
+    if (mail && mail.state === "exception") {
+      mailHealth.failed += 1;
+      mailHealth.lastErrorAt = Date.now();
+      mailHealth.lastError = String(mail.failure_reason || "Odoo no pudo entregar el email").slice(0, 300);
+      console.error("[mail] delivery failed:", mailHealth.lastError);
+    } else if (!mail || mail.state === "sent") {
+      mailHealth.sent += 1;
+      mailHealth.lastOkAt = Date.now();
+    }
+  } catch {
+    /* health is best effort */
+  }
+}
+
 async function sendMail({ to, subject, html, text }) {
   if (DEV_CODES) {
     console.log(`[mail:dev] to=${to} subject="${subject}"${text ? `\n${text}` : ""}`);
@@ -309,10 +350,19 @@ async function sendMail({ to, subject, html, text }) {
     await odoo.call("mail.mail", "send", { ids: [id] }).catch((error) => {
       console.warn("[mail] queued for Odoo cron:", error.message);
     });
+    void checkDelivery(id);
   } catch (error) {
+    mailHealth.failed += 1;
+    mailHealth.lastErrorAt = Date.now();
+    mailHealth.lastError = String(error.message || error).slice(0, 300);
     console.error("[mail] failed:", error.message);
     throw new HttpError(502, "No pudimos enviar el email en este momento. Intente de nuevo en unos minutos.");
   }
+}
+
+/** Emails that must never hold up or break what the club is doing. */
+function sendMailQuietly(message) {
+  sendMail(message).catch(() => undefined);
 }
 
 async function sendLoginCode(req, club) {
@@ -343,7 +393,13 @@ async function loadClub(clubId) {
   const fields = [...CLUB_READ.map((f) => f.name), "x_court_dates"];
   const [record] = await odoo.read(CLUB.model, [clubId], Array.from(new Set(fields)));
   if (!record) throw new HttpError(404, "Club no encontrado.");
-  return fromOdoo(CLUB_READ, record);
+  return withManagers(fromOdoo(CLUB_READ, record));
+}
+
+/** The portal always gets the encargados as a list (older clubs only have one contact). */
+function withManagers(club) {
+  club.managers = clubManagers(club);
+  return club;
 }
 
 async function loadTeams(clubId) {
@@ -439,7 +495,7 @@ const invalidateDirectory = () => {
 };
 
 async function buildDirectory() {
-  const fields = Array.from(new Set([...CLUB_READ.map((f) => f.name), "x_court_dates"]));
+  const fields = Array.from(new Set([...CLUB_READ.map((f) => f.name), "x_court_dates", "x_access_emails"]));
   const rows = await odoo.searchRead(CLUB.model, [["x_state", "!=", "blocked"]], fields, { order: "x_name asc" });
   const ids = rows.map((r) => r.id);
   const teams = ids.length ? await odoo.searchRead(TEAM.model, [["x_club_id", "in", ids]], ["x_club_id", "x_state"]) : [];
@@ -464,6 +520,8 @@ async function buildDirectory() {
       // Preloaded from the ACB's 2026 lists without an access email: the club activates it from /mi-club.
       claimed: Boolean(club.email),
       emailHint: maskEmail(club.email),
+      // Every encargado's email opens the portal: show them masked so each person recognizes theirs.
+      emailHints: accessList(row).map(maskEmail),
       // Only what is missing (never the values), so a club can see what to complete.
       profile: { missing: errors.length, recommended: warnings.length, items: [...errors, ...warnings].map((i) => i.message) },
       teams: counts.get(club.id) || { total: 0, draft: 0, changes: 0, submitted: 0, approved: 0 },
@@ -472,7 +530,8 @@ async function buildDirectory() {
 }
 
 async function handleClubDirectory(req) {
-  rateLimit(`directory:${clientIp(req)}`, 120, 600_000);
+  // Generous: on registration days many clubs share one venue's WiFi (one IP).
+  rateLimit(`directory:${clientIp(req)}`, 900, 600_000);
   if (!directoryCache.clubs || Date.now() - directoryCache.at > DIRECTORY_TTL_MS) {
     directoryCache = { at: Date.now(), clubs: await buildDirectory() };
   }
@@ -481,8 +540,8 @@ async function handleClubDirectory(req) {
 
 async function handleClubCode(req, clubId) {
   const id = Number(clubId);
-  rateLimit(`login:${clientIp(req)}`, 8, 600_000);
-  rateLimit(`login-club:${id}`, 4, 600_000);
+  rateLimit(`code:${clientIp(req)}`, 30, 600_000);
+  rateLimit(`code-club:${id}`, 4, 600_000);
   const [club] =
     Number.isInteger(id) && id > 0
       ? await odoo.searchRead(CLUB.model, [["id", "=", id], ["x_state", "!=", "blocked"]], ["id", "x_state", "x_email", "x_name"], { limit: 1 })
@@ -499,162 +558,277 @@ function unclaimed(club) {
   return new HttpError(409, `«${club.x_name}» todavía no tiene email de acceso. Actívelo primero con «Activar mi club».`, { clubId: club.id, claim: true });
 }
 
-/** Opens the club's portal without an emailed code (while LOGIN_CODE_REQUIRED is off). */
-async function signInDirect(req, res, club) {
-  await odoo.write(CLUB.model, [club.id], {
-    x_last_login: odooDateTime(now()),
-    ...(club.x_state === "pending" ? { x_state: "active" } : {}),
-  });
-  sessionCache.delete(club.id);
-  invalidateDirectory();
-  res.setHeader("Set-Cookie", issueSession(req, club));
-  return { ok: true, next: "portal", clubName: club.x_name };
+const ACCESS_FIELDS = ["id", "x_state", "x_email", "x_name", "x_acronym", "x_municipality", "x_session_version", "x_access_emails"];
+
+/** Emails that open a club's portal: the main one plus every encargado's. */
+function accessList(row) {
+  const out = [];
+  for (const raw of [row.x_email, ...String(row.x_access_emails || "").split("|")]) {
+    const email = String(raw || "").trim().toLowerCase();
+    if (email && isEmail(email) && !out.includes(email)) out.push(email);
+  }
+  return out;
 }
 
-/** Club page → "Entrar": the visitor types the club's access email. */
+/** Clubs (blocked ones too) that any of these emails opens. */
+async function findClubsByEmails(emails, excludeId = 0) {
+  const list = Array.from(new Set(emails.map((e) => String(e || "").trim().toLowerCase()).filter(isEmail)));
+  if (!list.length) return [];
+  const terms = list.flatMap((email) => [["x_email", "=ilike", email], ["x_access_emails", "ilike", `|${email}|`]]);
+  const domain = [...Array(terms.length - 1).fill("|"), ...terms];
+  const rows = await odoo.searchRead(CLUB.model, domain, ACCESS_FIELDS);
+  // "_" and "%" are wildcards for Odoo's ilike: keep only real matches.
+  return rows.filter((row) => row.id !== excludeId && accessList(row).some((email) => list.includes(email)));
+}
+
+/** Opens the club's portal without an emailed code (while LOGIN_CODE_REQUIRED is off). */
+async function signInDirect(req, res, club, email = "") {
+  const version = club.x_session_version || 0;
+  res.setHeader("Set-Cookie", issueSession(req, { ...club, x_session_version: version }, email || club.x_email));
+  sessionCache.delete(club.id);
+  // Bookkeeping must never stand between a club and its portal.
+  odoo
+    .write(CLUB.model, [club.id], { x_last_login: odooDateTime(now()), ...(club.x_state === "pending" ? { x_state: "active" } : {}) })
+    .then(invalidateDirectory)
+    .catch((error) => console.warn("[login] could not record the sign-in:", error.message));
+  return { ok: true, next: "portal", clubId: club.id, clubName: club.x_name };
+}
+
+/** Club page → "Entrar": the visitor types the email of any of the club's encargados. */
 async function handleClubEnter(req, clubId, body, res) {
   if (REQUIRE_CODE) throw new HttpError(403, "Entre con el código que enviamos al email del club.");
   const id = Number(clubId);
-  rateLimit(`login:${clientIp(req)}`, 10, 600_000);
-  rateLimit(`login-club:${id}`, 6, 600_000);
+  rateLimit(`login:${clientIp(req)}`, 120, 600_000);
+  rateLimit(`login-club:${id}`, 20, 600_000);
   const email = clean(body.email, 120).toLowerCase();
   const [club] =
-    Number.isInteger(id) && id > 0
-      ? await odoo.searchRead(CLUB.model, [["id", "=", id], ["x_state", "!=", "blocked"]], ["id", "x_state", "x_email", "x_name", "x_session_version"], { limit: 1 })
-      : [];
+    Number.isInteger(id) && id > 0 ? await odoo.searchRead(CLUB.model, [["id", "=", id], ["x_state", "!=", "blocked"]], ACCESS_FIELDS, { limit: 1 }) : [];
   if (!club) throw new HttpError(404, "No encontramos ese club. Búsquelo de nuevo en la lista.");
-  if (!club.x_email) throw unclaimed(club);
-  if (!isEmail(email)) throw new HttpError(422, "Escriba el email de acceso del club.");
-  if (email !== String(club.x_email).trim().toLowerCase()) {
-    throw new HttpError(403, `Ese no es el email de acceso del club (${maskEmail(club.x_email)}). Revíselo o llame a la ACB.`);
+  const allowed = accessList(club);
+  if (!allowed.length) throw unclaimed(club);
+  if (!isEmail(email)) throw new HttpError(422, "Escriba su email (el de un encargado del club).");
+  if (!allowed.includes(email)) {
+    throw new HttpError(403, `Ese email no está entre los encargados de este club (${allowed.map(maskEmail).join(", ")}). Revíselo o llame a la ACB.`);
   }
-  return signInDirect(req, res, club);
+  return signInDirect(req, res, club, email);
 }
 
 // ------------------------------------------------------------- handlers
-/** Tells the ACB about a new club request or an activated preloaded club. */
-function notifyClubRequest(req, values, email, activated) {
+/** Tells the ACB that a club was created or activated. Never blocks the club. */
+function notifyClubCreated(req, values, managers, activated) {
   if (!NOTIFY_EMAIL) return;
   const row = (label, value) => (value ? `<tr><td style="padding:4px 12px 4px 0;color:#5b6483">${label}</td><td style="padding:4px 0"><b>${escapeHtml(value)}</b></td></tr>` : "");
-  const title = activated ? "Club activado en el portal" : "Nueva solicitud de club";
-  sendMail({
+  const title = activated ? "Club activado en el portal" : "Club nuevo en el portal";
+  sendMailQuietly({
     to: NOTIFY_EMAIL,
-    subject: `[ACB 2027] ${activated ? "Club activado" : "Nueva solicitud de club"}: ${values.x_name}`,
+    subject: `[ACB 2027] ${title}: ${values.x_name}`,
     html: emailLayout(
       title,
-      `${activated ? `<p style="font-size:14px">Alguien activó este club de la lista de clubes 2026 y escogió su email de acceso. Confirme que representa al club.</p>` : ""}<table style="font-size:14px;border-collapse:collapse">${row("Club", values.x_name)}${row("Municipio", values.x_municipality)}${row("Presidente", values.x_president_name)}${row("Contacto", values.x_contact_name)}${row("Teléfono", values.x_contact_phone || values.x_phone)}${row("Email de acceso", email)}</table>
-           <p style="font-size:13px;color:#5b6483;margin-top:16px">Revísela en Odoo → ACB Inscripciones → Clubes (filtro «Solicitudes nuevas») y márquela como «Verificado por la ACB».</p>`,
+      `<p style="font-size:14px">${activated ? "Un club de la lista 2026 fue activado" : "Un club nuevo se creó"} y ya puede registrar sus equipos. No requiere aprobación.</p>
+       <table style="font-size:14px;border-collapse:collapse">${row("Club", values.x_name)}${row("Municipio", values.x_municipality)}${managers
+         .map((m, i) => row(i ? `Encargado ${i + 1}` : "Encargado principal", [m.name, m.role, m.phone, m.email].filter(Boolean).join(" · ")))
+         .join("")}</table>
+       <p style="font-size:13px;color:#5b6483;margin-top:16px">Está en Odoo → ACB Inscripciones → Clubes.</p>`,
       req,
     ),
-  }).catch((error) => console.warn("[mail] ACB notice:", error.message));
+  });
+}
+
+/** Welcome email with the way back in. Best effort: the club is already inside. */
+function sendWelcome(req, clubName, managers) {
+  const base = publicUrl(req);
+  for (const manager of managers) {
+    if (!manager.email) continue;
+    const link = `${base}/mi-club?email=${encodeURIComponent(manager.email)}`;
+    sendMailQuietly({
+      to: manager.email,
+      subject: `${clubName} ya está en el Portal ACB 2027`,
+      text: `Club creado: ${clubName}`,
+      html: emailLayout(
+        "¡Su club ya está en el portal!",
+        `<p style="font-size:15px;line-height:1.5;margin:0 0 14px">Hola${manager.name ? `, <b>${escapeHtml(manager.name)}</b>` : ""}. <b>${escapeHtml(clubName)}</b> quedó creado en el Portal de Inscripción del Torneo ACB 2027. Ya puede registrar sus equipos y jugadores; puede dejarlo a mitad y continuar cuando quiera.</p>
+         <p style="font-size:15px;line-height:1.5;margin:0 0 18px">Para volver a entrar use este email: <b>${escapeHtml(manager.email)}</b></p>
+         <p style="text-align:center;margin:0 0 8px"><a href="${link}" style="display:inline-block;background:#f26a1b;color:#ffffff;text-decoration:none;font-weight:bold;padding:12px 26px;border-radius:999px">Abrir el portal de mi club</a></p>`,
+        req,
+      ),
+    });
+  }
+}
+
+/** Odoo values kept in step with the encargados: main contact, main email, every access email. */
+function managerValues(managers) {
+  const main = managers[0] || { name: "", role: "", phone: "", email: "" };
+  const emails = managers.map((m) => m.email).filter(Boolean);
+  return {
+    x_managers: JSON.stringify(managers),
+    x_managers_text: managers.map((m) => [m.name, m.role, m.phone, m.email].filter(Boolean).join(" · ")).join("\n") || false,
+    x_access_emails: emails.length ? `|${emails.join("|")}|` : false,
+    x_email: emails[0] || false,
+    x_contact_name: main.name || false,
+    x_contact_role: main.role || false,
+    x_contact_phone: main.phone || false,
+    x_contact_email: main.email || false,
+  };
+}
+
+/** One email opens one club: tell the person which club already uses it. */
+function emailTaken(owner, emails) {
+  const taken = accessList(owner).find((email) => emails.includes(email)) || emails[0];
+  if (owner.x_state === "blocked") return new HttpError(409, `El email ${taken} no está disponible. Comuníquese con la ACB.`, { code: "email-in-use" });
+  return new HttpError(409, `El email ${taken} ya entra al club «${owner.x_name}». Entre a ese club o use otro email.`, {
+    code: "email-in-use",
+    clubId: owner.id,
+    clubName: owner.x_name,
+    email: taken,
+  });
+}
+
+const publicClub = (row) => ({
+  id: row.id,
+  name: row.x_name,
+  acronym: row.x_acronym || "",
+  municipality: row.x_municipality || "",
+  claimed: accessList(row).length > 0,
+  emailHints: accessList(row).map(maskEmail),
+});
+
+// One club is created at a time, so two people pressing "Crear" for the same club
+// at the same moment cannot slip past the duplicate checks.
+let registerQueue = Promise.resolve();
+function serialized(task) {
+  const run = registerQueue.then(task, task);
+  registerQueue = run.catch(() => undefined);
+  return run;
 }
 
 /**
- * "Activar mi club": a club preloaded from the ACB's 2026 lists (no access email
- * yet) gets its profile and access email, then enters like a new request. The
- * ACB is notified and the club goes back to "Solicitud nueva" for review.
+ * "Crear mi club" / "Activar mi club". No approval and no waiting: the club is
+ * active the moment it is created and the person goes straight into its portal.
+ *
+ *   - `clubId` activates a club preloaded from the ACB's 2026 lists.
+ *   - A name that looks like an existing club answers 409 `similar` with the
+ *     candidates ("¿acaso este es su club?"); the form asks and, if the person
+ *     says it is a different club, sends `confirmNew` to create it anyway.
+ *   - Sending the same form twice (double tap, retry on a slow connection)
+ *     opens the club created the first time instead of failing or duplicating.
  */
-async function claimClub(req, res, clubId, email, values) {
-  const notFound = new HttpError(404, "No encontramos ese club. Búsquelo de nuevo en la lista.");
-  if (!Number.isInteger(clubId) || clubId <= 0) throw notFound;
-  const fields = ["id", "x_state", "x_email", "x_name", "x_session_version"];
-  const [club] = await odoo.searchRead(CLUB.model, [["id", "=", clubId], ["x_state", "!=", "blocked"]], fields, { limit: 1 });
-  if (!club) throw notFound;
-  if (club.x_email) {
-    throw new HttpError(409, `«${club.x_name}» ya fue activado. Entre desde su página con el email de acceso del club (${maskEmail(club.x_email)}).`, { clubId: club.id });
-  }
-  const [owner] = await odoo.searchRead(CLUB.model, [["x_email", "=", email]], ["id", "x_name"], { limit: 1 });
-  if (owner) throw new HttpError(409, `Ese email ya es el acceso de «${owner.x_name}». Use otro email para este club.`);
-  const key = normName(values.x_name);
-  const others = await odoo.searchRead(CLUB.model, [["x_state", "!=", "blocked"], ["id", "!=", club.id]], ["id", "x_name"]);
-  const sameName = others.find((row) => normName(row.x_name) === key);
-  if (sameName) {
-    throw new HttpError(409, `Ya hay otro club llamado «${sameName.x_name}» en el portal. Deje el nombre de su club como estaba o llame a la ACB.`, { clubId: sameName.id });
-  }
-  // Bumping the session version signs out any session left from an earlier activation the ACB undid.
-  const version = (club.x_session_version || 0) + 1;
-  await odoo.write(CLUB.model, [club.id], {
-    ...values,
-    x_email: email,
-    x_state: "pending",
-    x_review: "new",
-    x_terms_accepted: true,
-    x_terms_accepted_on: odooDateTime(now()),
-    x_session_version: version,
-  });
-  sessionCache.delete(club.id);
-  invalidateDirectory();
-  notifyClubRequest(req, { ...values, x_name: values.x_name || club.x_name }, email, true);
-  const claimed = { ...club, x_email: email, x_name: values.x_name || club.x_name, x_state: "pending", x_session_version: version };
-  if (!REQUIRE_CODE) return { ...(await signInDirect(req, res, claimed)), email };
-  await sendLoginCode(req, claimed);
-  return { ok: true, next: "verify", email };
-}
-
 async function handleRegister(req, body, res) {
-  rateLimit(`register:${clientIp(req)}`, 6, 3600_000);
+  rateLimit(`register:${clientIp(req)}`, 60, 3600_000);
   if (body.hp) {
     // Spam trap filled: log it and say so, rather than faking success (that hid real requests).
     console.warn(`[register] spam trap filled from ${clientIp(req)}; request not saved`);
-    throw new HttpError(400, "No pudimos enviar la solicitud. Recargue la página e intente de nuevo.");
+    throw new HttpError(400, "No pudimos crear el club. Recargue la página e intente de nuevo.");
   }
-  const email = clean(body.email, 120).toLowerCase();
-  if (!isEmail(email)) throw new HttpError(422, "Escriba un email válido para el acceso del club.");
   if (!body.acceptTerms) throw new HttpError(422, "Debe aceptar los términos de la ACB para continuar.");
-  const data = body.club || {};
-  const { errors } = validateClub(data);
+  const data = { ...(body.club || {}) };
+  const managers = parseManagers(data.managers);
+  data.managers = managers;
+  const { errors } = validateClub(data, { quick: true });
   if (errors.length) throw new HttpError(422, errors[0].message, { errors });
+  const emails = managers.map((m) => m.email).filter(Boolean);
 
-  const values = toOdoo(CLUB, data);
-  values.x_court_dates_text = courtDatesText(values.x_court_dates);
-  if (body.clubId !== undefined && body.clubId !== null && body.clubId !== "") return claimClub(req, res, Number(body.clubId), email, values);
-  const [existing] = await odoo.searchRead(CLUB.model, [["x_email", "=", email]], ["id", "x_state", "x_email", "x_name", "x_session_version"], { limit: 1 });
-  const key = normName(values.x_name);
-  const others = await odoo.searchRead(CLUB.model, [["x_state", "!=", "blocked"], ["x_email", "!=", email]], ["id", "x_name", "x_email"]);
-  const sameName = others.find((row) => normName(row.x_name) === key);
-  if (sameName) {
-    const message = sameName.x_email
-      ? `«${sameName.x_name}» ya está registrado en el portal. Búsquelo en la lista y entre desde allí.`
-      : `«${sameName.x_name}» ya está en la lista de clubes de la ACB. Ábralo y use «Activar mi club».`;
-    throw new HttpError(409, message, { clubId: sameName.id });
-  }
-  let club = existing;
-  if (!existing) {
-    const id = await odoo.create(CLUB.model, {
-      ...values,
-      x_email: email,
-      x_state: "pending",
-      x_review: "new",
-      x_terms_accepted: true,
-      x_terms_accepted_on: odooDateTime(now()),
-      x_session_version: 0,
-    });
-    club = { id, x_email: email, x_name: values.x_name, x_state: "pending" };
-    notifyClubRequest(req, values, email, false);
-  } else if (existing.x_state === "pending") {
-    await odoo.write(CLUB.model, [existing.id], { ...values, x_terms_accepted: true, x_terms_accepted_on: odooDateTime(now()) });
-    club = { ...existing, x_name: values.x_name || existing.x_name };
-  }
-  invalidateDirectory();
-  if (club.x_state === "blocked") return { ok: true, next: "verify", email };
-  if (!REQUIRE_CODE) return { ...(await signInDirect(req, res, club)), email };
-  await sendLoginCode(req, club);
-  return { ok: true, next: "verify", email };
+  const values = { ...toOdoo(CLUB, data), ...managerValues(managers) };
+  if ("x_court_dates" in values) values.x_court_dates_text = courtDatesText(values.x_court_dates);
+  if (!values.x_phone && managers[0].phone) values.x_phone = managers[0].phone;
+  const claimId = body.clubId === undefined || body.clubId === null || body.clubId === "" ? 0 : Number(body.clubId);
+
+  return serialized(async () => {
+    const all = await odoo.searchRead(CLUB.model, [], ACCESS_FIELDS);
+    const key = normName(values.x_name);
+
+    // Same person, same club, sent again: open it.
+    const owners = all.filter((row) => row.id !== claimId && accessList(row).some((email) => emails.includes(email)));
+    const mine = owners.find((row) => row.x_state !== "blocked" && normName(row.x_name) === key && accessList(row).includes(emails[0]));
+    if (mine && !claimId) {
+      if (REQUIRE_CODE) {
+        await sendLoginCode(req, mine);
+        return { ok: true, next: "verify", email: emails[0] };
+      }
+      return { ...(await signInDirect(req, res, mine, emails[0])), email: emails[0], existing: true };
+    }
+    if (owners.length) throw emailTaken(owners[0], emails);
+
+    const live = all.filter((row) => row.x_state !== "blocked" && row.id !== claimId);
+    const sameName = live.find((row) => normName(row.x_name) === key);
+    if (sameName) {
+      const claimed = accessList(sameName).length > 0;
+      throw new HttpError(
+        409,
+        claimed
+          ? `«${sameName.x_name}» ya está en el portal. Entre con el email de uno de sus encargados.`
+          : `«${sameName.x_name}» ya está en la lista de clubes de la ACB. Actívelo en vez de crearlo de nuevo.`,
+        { code: "exists", clubId: sameName.id, club: publicClub(sameName) },
+      );
+    }
+
+    let club;
+    if (claimId) {
+      const target = all.find((row) => row.id === claimId && row.x_state !== "blocked");
+      if (!target) throw new HttpError(404, "No encontramos ese club. Búsquelo de nuevo en la lista.");
+      if (accessList(target).length) {
+        // Activated a moment ago by this same person (retry) → open it; by someone else → say so.
+        if (accessList(target).includes(emails[0])) return { ...(await signInDirect(req, res, target, emails[0])), email: emails[0], existing: true };
+        throw new HttpError(409, `«${target.x_name}» ya fue activado. Entre con el email de uno de sus encargados (${accessList(target).map(maskEmail).join(", ")}).`, {
+          code: "exists",
+          clubId: target.id,
+          club: publicClub(target),
+        });
+      }
+      // Bumping the session version signs out any session left from an earlier activation the ACB undid.
+      const version = (target.x_session_version || 0) + 1;
+      await odoo.write(CLUB.model, [target.id], {
+        ...values,
+        x_state: REQUIRE_CODE ? "pending" : "active",
+        x_review: "new",
+        x_terms_accepted: true,
+        x_terms_accepted_on: odooDateTime(now()),
+        x_session_version: version,
+      });
+      club = { ...target, ...values, x_state: REQUIRE_CODE ? "pending" : "active", x_session_version: version };
+    } else {
+      if (!body.confirmNew) {
+        const similar = similarClubs(live.map(publicClub), values.x_name, { limit: 3 });
+        if (similar.length) {
+          throw new HttpError(409, "Encontramos clubes con un nombre parecido. ¿Acaso alguno es su club?", {
+            code: "similar",
+            similar: similar.map(({ similarity, exact, ...rest }) => rest),
+          });
+        }
+      }
+      const id = await odoo.create(CLUB.model, {
+        ...values,
+        x_state: REQUIRE_CODE ? "pending" : "active",
+        x_review: "new",
+        x_terms_accepted: true,
+        x_terms_accepted_on: odooDateTime(now()),
+        x_session_version: 0,
+      });
+      club = { id, ...values, x_state: REQUIRE_CODE ? "pending" : "active", x_session_version: 0 };
+    }
+    sessionCache.delete(club.id);
+    invalidateDirectory();
+    notifyClubCreated(req, values, managers, Boolean(claimId));
+    if (REQUIRE_CODE) {
+      await sendLoginCode(req, club);
+      return { ok: true, next: "verify", email: emails[0] };
+    }
+    sendWelcome(req, values.x_name, managers);
+    return { ...(await signInDirect(req, res, club, emails[0])), email: emails[0], created: true };
+  });
 }
 
+/** "Entrar con mi email": any encargado's email opens the club's portal. */
 async function handleLoginRequest(req, body, res) {
   const email = clean(body.email, 120).toLowerCase();
-  rateLimit(`login:${clientIp(req)}`, 8, 600_000);
-  rateLimit(`login-email:${email}`, 4, 600_000);
+  rateLimit(`login:${clientIp(req)}`, 120, 600_000);
+  rateLimit(`login-email:${email}`, 12, 600_000);
   if (!isEmail(email)) throw new HttpError(422, "Escriba un email válido.");
-  const [club] = await odoo.searchRead(CLUB.model, [["x_email", "=", email]], ["id", "x_state", "x_email", "x_name", "x_session_version"], { limit: 1 });
+  const [club] = (await findClubsByEmails([email])).filter((row) => row.x_state !== "blocked");
   if (!REQUIRE_CODE) {
-    if (!club || club.x_state === "blocked") {
-      throw new HttpError(404, "No encontramos un club con ese email. Búsquelo en la lista o solicite su inscripción.");
-    }
-    return signInDirect(req, res, club);
+    if (!club) throw new HttpError(404, "No encontramos un club con ese email. Búsquelo en la lista o cree su club.", { code: "no-club" });
+    return signInDirect(req, res, club, email);
   }
-  if (club && club.x_state !== "blocked") await sendLoginCode(req, club);
+  if (club) await sendLoginCode(req, club);
   // Same answer whether or not the email exists.
   return { ok: true };
 }
@@ -689,22 +863,70 @@ async function handleLoginVerify(req, body, res) {
   });
   sessionCache.delete(club.id);
   invalidateDirectory();
-  res.setHeader("Set-Cookie", issueSession(req, club));
+  res.setHeader("Set-Cookie", issueSession(req, club, email));
   return { ok: true, clubName: club.x_name };
 }
 
-async function handleMe(req) {
-  const clubId = await requireClub(req);
-  const [club, teams] = await Promise.all([loadClub(clubId), loadTeams(clubId)]);
-  return { club, teams: teams.map(teamSummary), clubValidation: validateClub(club) };
+/** Who is signed in on this device, without ever answering 401 (the landing page asks on every visit). */
+async function handleSession(req, res) {
+  try {
+    const clubId = await requireClub(req);
+    const [club] = await odoo.read(CLUB.model, [clubId], ["x_name", "x_municipality"]);
+    if (!club) return { club: null };
+    refreshSession(req, res);
+    return { club: { id: clubId, name: club.x_name, municipality: club.x_municipality || "" }, email: readSession(req)?.m || "" };
+  } catch (error) {
+    if (error instanceof HttpError && error.status === 401) return { club: null };
+    throw error;
+  }
 }
 
-async function handleUpdateClub(req, body) {
+async function handleMe(req, res) {
   const clubId = await requireClub(req);
-  const values = toOdoo(CLUB, body.club || {});
-  if ("x_name" in values && !values.x_name) throw new HttpError(422, "El nombre del club es requerido.");
+  const [club, teams] = await Promise.all([loadClub(clubId), loadTeams(clubId)]);
+  refreshSession(req, res);
+  return { club, teams: teams.map(teamSummary), clubValidation: validateClub(club), me: readSession(req)?.m || "" };
+}
+
+async function handleUpdateClub(req, body, res) {
+  const clubId = await requireClub(req);
+  const data = body.club || {};
+  const values = toOdoo(CLUB, data);
+  if ("x_name" in values) {
+    if (!values.x_name) throw new HttpError(422, "El nombre del club es requerido.");
+    const others = await odoo.searchRead(CLUB.model, [["id", "!=", clubId], ["x_state", "!=", "blocked"]], ["id", "x_name"]);
+    const sameName = others.find((row) => normName(row.x_name) === normName(values.x_name));
+    if (sameName) throw new HttpError(409, `Ya hay otro club llamado «${sameName.x_name}» en el portal. Use un nombre distinto.`, { field: "name" });
+  }
   if ("x_court_dates" in values) values.x_court_dates_text = courtDatesText(values.x_court_dates);
+  if ("x_managers" in values) {
+    const managers = parseManagers(data.managers);
+    const emails = managers.map((m) => m.email).filter(Boolean);
+    // The portal must always have a way back in.
+    if (!managers.length || !isEmail(managers[0].email)) {
+      throw new HttpError(422, "El encargado principal necesita un email: con él se entra al portal.", { field: "managers.0.email" });
+    }
+    const bad = managers.findIndex((m) => m.email && !isEmail(m.email));
+    if (bad >= 0) throw new HttpError(422, `El email del encargado ${bad + 1} no es válido.`, { field: `managers.${bad}.email` });
+    const owners = await findClubsByEmails(emails, clubId);
+    if (owners.length) {
+      const taken = accessList(owners[0]).find((email) => emails.includes(email));
+      throw new HttpError(409, `El email ${taken} ya entra a otro club («${owners[0].x_name}»). Use otro email para este encargado.`, {
+        field: `managers.${managers.findIndex((m) => m.email === taken)}.email`,
+      });
+    }
+    Object.assign(values, managerValues(managers));
+  }
   if (Object.keys(values).length) await odoo.write(CLUB.model, [clubId], values);
+  if ("x_managers" in values) {
+    sessionCache.delete(clubId);
+    // The person editing changed their own email: keep them in, under the club's main email.
+    const session = readSession(req);
+    const emails = accessList(values);
+    if (session?.m && !emails.includes(String(session.m).toLowerCase())) {
+      res.setHeader("Set-Cookie", issueSession(req, { id: clubId, x_session_version: session.v || 0 }, emails[0]));
+    }
+  }
   invalidateDirectory();
   const club = await loadClub(clubId);
   return { club, clubValidation: validateClub(club) };
@@ -724,6 +946,14 @@ async function handleCreateTeam(req, body) {
     teamName: body.teamName,
   });
   if (!values.x_category) throw new HttpError(422, "Seleccione la categoría.");
+  // A retry on a slow connection must not leave two copies of the same new team.
+  const twins = await odoo.searchRead(
+    TEAM.model,
+    [["x_club_id", "=", clubId], ["x_category", "=", values.x_category], ["x_player_count", "=", 0], ["x_state", "=", "draft"], ["create_date", ">=", odooDateTime(new Date(Date.now() - 90_000))]],
+    ["id", "x_division", "x_team_name"],
+  );
+  const twin = twins.find((row) => (row.x_division || "") === (values.x_division || "") && (row.x_team_name || "") === (values.x_team_name || ""));
+  if (twin) return { id: twin.id };
   const club = await loadClub(clubId);
   const team = { program: values.x_program, category: values.x_category, gender: values.x_gender, division: values.x_division };
   const costs = teamCosts(team, 0, 0);
@@ -732,12 +962,17 @@ async function handleCreateTeam(req, body) {
     x_club_id: clubId,
     x_name: `${club.acronym || club.name} · ${teamLabel(team)}`,
     x_state: "draft",
+    // A new team starts with the club's colors; the club can change them per team.
+    x_shirt_color: club.shirtColor || false,
+    x_number_color: club.numberColor || false,
+    x_pants_color: club.pantsColor || false,
     x_schedule_pref: "none",
     x_payment_plan: "deposit",
     x_fee: costs.base,
     x_total: costs.total,
     x_player_count: 0,
     x_completion: 0,
+    x_rev: 1,
   });
   return { id };
 }
@@ -749,7 +984,7 @@ async function handleGetTeam(req, teamId) {
 }
 
 function assertEditable(team) {
-  if (team.state === "submitted") throw new HttpError(409, "Este equipo fue enviado. Retire el envío para editarlo.");
+  if (team.state === "submitted") throw new HttpError(409, "Este equipo ya fue enviado. Pulse «Editar equipo» para hacer cambios.", { code: "submitted" });
   if (team.state === "approved") throw new HttpError(409, "Este equipo ya fue aprobado por la ACB. Comuníquese con la ACB para cambios.");
 }
 
@@ -757,6 +992,12 @@ async function handleSaveTeam(req, teamId, body) {
   const clubId = await requireClub(req);
   const team = await loadTeamOwned(clubId, teamId);
   assertEditable(team);
+  // Two encargados (or two devices) editing the same team: the second save is told
+  // instead of silently erasing what the first one did. `force` keeps this version.
+  const baseRev = Number(body.rev);
+  if (Number.isInteger(baseRev) && baseRev !== (team.rev || 0) && !body.force) {
+    throw new HttpError(409, "Este equipo se actualizó desde otro dispositivo.", { code: "conflict", rev: team.rev || 0 });
+  }
 
   const incoming = Array.isArray(body.players) ? body.players.slice(0, MAX_PLAYERS + 1) : null;
   if (incoming && incoming.length > MAX_PLAYERS) throw new HttpError(422, `Máximo ${MAX_PLAYERS} jugadores por equipo.`);
@@ -825,6 +1066,7 @@ async function handleSaveTeam(req, teamId, body) {
     x_total: costs.total,
     x_player_count: playerRows.length,
     x_uniform_summary: uniformSummary(teamForCost, playerRows),
+    x_rev: (team.rev || 0) + 1,
   });
 
   await odoo.write(TEAM.model, [team.id], values);
@@ -841,6 +1083,7 @@ async function handleSaveTeam(req, teamId, body) {
 async function handleSubmitTeam(req, teamId, body) {
   const clubId = await requireClub(req);
   const team = await loadTeamOwned(clubId, teamId);
+  if (team.state === "submitted") return { ok: true }; // sent a moment ago (double tap / retry)
   assertEditable(team);
   const certifyName = clean(body.certifyName, 120);
   if (!body.certify || certifyName.length < 4) {
@@ -869,11 +1112,11 @@ async function handleSubmitTeam(req, teamId, body) {
   </table>`;
   const tasks = [
     sendMail({
-      to: club.email,
+      to: accessEmails(club).join(",") || club.email,
       subject: `Equipo enviado: ${team.name}`,
       html: emailLayout(
         "¡Equipo enviado a la ACB!",
-        `<p style="font-size:15px;line-height:1.5">Recibimos la inscripción de su equipo. La ACB revisará la información y le notificará cualquier cambio en el portal.</p>${summary}
+        `<p style="font-size:15px;line-height:1.5">Recibimos la inscripción de su equipo. Si necesita cambiar algo, entre al portal y pulse «Editar equipo».</p>${summary}
          <p style="font-size:14px;line-height:1.5;margin-top:18px"><b>Próximo paso:</b> imprima la Hoja de Uniformes, la Lista Oficial de Jugadores, el Carnet y el Roster desde el portal y llévelos con los certificados de nacimiento ORIGINALES el sábado 23 de enero de 2027 (1:00 – 4:00 PM) al Colegio Universitario de San Juan.</p>`,
         req,
       ),
@@ -888,7 +1131,8 @@ async function handleSubmitTeam(req, teamId, body) {
       }),
     );
   }
-  await Promise.allSettled(tasks);
+  // The team is already sent: emails go out on their own and never hold up the answer.
+  void Promise.allSettled(tasks);
   return { ok: true };
 }
 
@@ -947,7 +1191,7 @@ async function resolveFileTarget(clubId, owner, id, field) {
 
 async function handleUploadFile(req, owner, id, field, body) {
   const clubId = await requireClub(req);
-  rateLimit(`upload:${clubId}`, 120, 600_000);
+  rateLimit(`upload:${clubId}`, 900, 600_000); // a club uploading every certificate and photo in one sitting
   const target = await resolveFileTarget(clubId, owner, id, field);
   if (target.team) assertEditable(target.team);
   const data = String(body.data || "").replace(/^data:[^,]*,/, "");
@@ -1076,7 +1320,8 @@ function sendJson(res, status, payload) {
 }
 
 const routes = [
-  ["GET", /^\/api\/health$/, async () => ({ ok: true, programs: PROGRAMS.length })],
+  ["GET", /^\/api\/health$/, async () => ({ ok: true, programs: PROGRAMS.length, loginCode: REQUIRE_CODE, mail: mailStatus(), mailLastError: mailHealth.lastError || undefined, uptime: Math.round(process.uptime()) })],
+  ["GET", /^\/api\/session$/, (req, _b, res) => handleSession(req, res)],
   ["GET", /^\/api\/clubs$/, (req) => handleClubDirectory(req)],
   ["POST", /^\/api\/clubs\/(\d+)\/code$/, (req, _b, _r, m) => handleClubCode(req, m[1])],
   ["POST", /^\/api\/clubs\/(\d+)\/enter$/, (req, body, res, m) => handleClubEnter(req, m[1], body, res)],
@@ -1087,8 +1332,8 @@ const routes = [
     res.setHeader("Set-Cookie", sessionCookie(req, "", 0));
     return { ok: true };
   }],
-  ["GET", /^\/api\/me$/, (req) => handleMe(req)],
-  ["PUT", /^\/api\/club$/, (req, body) => handleUpdateClub(req, body)],
+  ["GET", /^\/api\/me$/, (req, _b, res) => handleMe(req, res)],
+  ["PUT", /^\/api\/club$/, (req, body, res) => handleUpdateClub(req, body, res)],
   ["POST", /^\/api\/teams$/, (req, body) => handleCreateTeam(req, body)],
   ["GET", /^\/api\/teams\/(\d+)$/, (req, _b, _r, m) => handleGetTeam(req, m[1])],
   ["PUT", /^\/api\/teams\/(\d+)$/, (req, body, _r, m) => handleSaveTeam(req, m[1], body)],
@@ -1102,6 +1347,27 @@ const routes = [
     return undefined;
   }],
 ];
+
+// A POST that carries X-Idempotency-Key runs once: when the browser repeats it
+// (double tap, or a retry because the answer got lost on a slow connection) it
+// gets the first answer back instead of doing the work twice. Sign-in routes are
+// left out: their answer is a cookie, and they are safe to repeat anyway.
+const onceCache = new Map();
+function once(req, path, run) {
+  const key = String(req.headers["x-idempotency-key"] || "");
+  if (req.method !== "POST" || key.length < 8 || key.length > 80 || /^\/api\/(register|login|logout|clubs)/.test(path)) return run();
+  const id = `${readCookies(req).acb_session || clientIp(req)}|${path}|${key}`;
+  const hit = onceCache.get(id);
+  if (hit) return hit.promise;
+  const promise = Promise.resolve().then(run);
+  onceCache.set(id, { promise, at: Date.now() });
+  promise.catch(() => onceCache.delete(id)); // a failed attempt may be tried again
+  return promise;
+}
+setInterval(() => {
+  const limit = Date.now() - 600_000;
+  for (const [id, entry] of onceCache) if (entry.at < limit) onceCache.delete(id);
+}, 60_000).unref();
 
 const SECURITY_HEADERS = {
   "Content-Security-Policy":
@@ -1140,10 +1406,12 @@ const server = createServer(async (req, res) => {
     if (req.method !== "GET" && req.headers["x-requested-with"] !== "acb-portal") {
       throw new HttpError(403, "Solicitud no permitida.");
     }
-    rateLimit(`api:${clientIp(req)}`, 400, 60_000);
+    // Generous on purpose: on registration days dozens of clubs share one venue's WiFi (one IP).
+    rateLimit(`api:${clientIp(req)}`, 3000, 60_000);
     const isUpload = path.startsWith("/api/files/");
     const body = req.method === "GET" || req.method === "DELETE" ? {} : await readJson(req, isUpload ? 12 * 1024 * 1024 : 1024 * 1024);
-    const result = await route[2](req, body, res, path.match(route[1]));
+    const run = () => route[2](req, body, res, path.match(route[1]));
+    const result = await once(req, path, run);
     if (result !== undefined && !res.headersSent) sendJson(res, 200, result);
   } catch (error) {
     const status = error instanceof HttpError ? error.status : error?.status === 429 ? 503 : 500;
@@ -1157,6 +1425,22 @@ const server = createServer(async (req, res) => {
       res.destroy();
     }
   }
+});
+
+// Keep serving through anything unexpected: one bad request must not take the portal down.
+process.on("unhandledRejection", (reason) => console.error("[acb-portal] unhandled rejection:", reason?.message || reason));
+process.on("uncaughtException", (error) => console.error("[acb-portal] uncaught exception:", error?.stack || error));
+
+// Longer than the load balancer's idle timeout, so it never reuses a connection we already closed (random 502s).
+server.keepAliveTimeout = 75_000;
+server.headersTimeout = 80_000;
+// Slow phones on slow networks uploading photos: give a request time to arrive.
+server.requestTimeout = 180_000;
+
+// Deploys: finish what is in flight before exiting.
+process.on("SIGTERM", () => {
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 20_000).unref();
 });
 
 server.listen(PORT, () => {

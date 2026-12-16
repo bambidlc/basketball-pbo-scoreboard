@@ -31,26 +31,99 @@ function push(list, section, field, message) {
   list.push({ section, field, message });
 }
 
+export const MAX_MANAGERS = 6;
+export const MANAGER_ROLES = ["Presidente(a)", "Apoderado(a) general", "Director(a) deportivo", "Dirigente", "Secretario(a)", "Tesorero(a)", "Otro"];
+
+const text = (value, max) => String(value ?? "").replace(/[\u0000-\u001F]/g, " ").trim().slice(0, max);
+
+/**
+ * The people in charge of a club ("encargados"). Each one with an email can
+ * open the club's portal. Accepts the stored JSON or an array; drops empty rows.
+ * @returns {{ name: string, role: string, phone: string, email: string }[]}
+ */
+export function parseManagers(value) {
+  let list = value;
+  if (typeof value === "string") {
+    try {
+      list = JSON.parse(value);
+    } catch {
+      list = [];
+    }
+  }
+  if (!Array.isArray(list)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const raw of list) {
+    if (!raw || typeof raw !== "object") continue;
+    const manager = {
+      name: text(raw.name, 120),
+      role: text(raw.role, 60),
+      phone: text(raw.phone, 30),
+      email: text(raw.email, 120).toLowerCase(),
+    };
+    if (!manager.name && !manager.phone && !manager.email) continue;
+    // The same email twice is one person: keep the first.
+    if (manager.email && seen.has(manager.email)) manager.email = "";
+    if (manager.email) seen.add(manager.email);
+    out.push(manager);
+    if (out.length >= MAX_MANAGERS) break;
+  }
+  return out;
+}
+
+/** Managers of a club, falling back to the single contact older records have. */
+export function clubManagers(club) {
+  const list = parseManagers(club?.managers);
+  if (list.length) return list;
+  const legacy = parseManagers([{ name: club?.contactName, role: club?.contactRole, phone: club?.contactPhone, email: club?.email || club?.contactEmail }]);
+  return legacy;
+}
+
+/** Every email that opens the club's portal (lowercase, no repeats). */
+export function accessEmails(club) {
+  const out = [];
+  for (const email of [...clubManagers(club).map((m) => m.email), String(club?.email || "").trim().toLowerCase()]) {
+    if (email && isEmail(email) && !out.includes(email)) out.push(email);
+  }
+  return out;
+}
+
 /**
  * Club profile checks.
+ * `quick` is the "crear club" form: only what is needed to open the club's
+ * portal (name, town and one person in charge with an email). The rest is
+ * completed later from the portal, at the club's pace.
  * @param {any} club
+ * @param {{ quick?: boolean }} [options]
  * @returns {{ errors: { section: string, field: string, message: string }[], warnings: { section: string, field: string, message: string }[] }}
  */
-export function validateClub(club) {
+export function validateClub(club, { quick = false } = {}) {
   const errors = [];
   const warnings = [];
-  if (blank(club.name)) push(errors, "club", "name", "Escriba el nombre del club");
+  if (blank(club.name) || String(club.name).trim().length < 3) push(errors, "club", "name", "Escriba el nombre del club");
   if (blank(club.municipality)) push(errors, "club", "municipality", "Indique el municipio del club");
-  if (!isPhone(club.phone)) push(errors, "club", "phone", "Teléfono del club inválido (10 dígitos)");
+
+  const managers = clubManagers(club);
+  const main = managers[0];
+  if (!main || blank(main.name)) push(errors, "encargados", "managers.0.name", "Escriba el nombre del encargado principal");
+  if (!main || !isPhone(main.phone)) push(errors, "encargados", "managers.0.phone", "Teléfono del encargado principal inválido (10 dígitos)");
+  if (!main || !isEmail(main.email)) push(errors, "encargados", "managers.0.email", "Escriba el email del encargado principal: con él entra al portal");
+  managers.slice(1).forEach((manager, i) => {
+    const n = i + 1;
+    if (blank(manager.name)) push(errors, "encargados", `managers.${n}.name`, `Escriba el nombre del encargado ${n + 1}`);
+    if (!blank(manager.phone) && !isPhone(manager.phone)) push(errors, "encargados", `managers.${n}.phone`, `Teléfono del encargado ${n + 1} inválido`);
+    if (!blank(manager.email) && !isEmail(manager.email)) push(errors, "encargados", `managers.${n}.email`, `Email del encargado ${n + 1} inválido`);
+  });
+  if (quick) return { errors, warnings };
+
   if (blank(club.presidentName)) push(errors, "directiva", "presidentName", "Escriba el nombre del presidente");
-  if (!isPhone(club.presidentPhone)) push(errors, "directiva", "presidentPhone", "Teléfono del presidente inválido");
+  if (!isPhone(club.presidentPhone)) push(errors, "directiva", "presidentPhone", blank(club.presidentPhone) ? "Escriba el teléfono del presidente" : "Teléfono del presidente inválido (10 dígitos)");
   if (!blank(club.presidentEmail) && !isEmail(club.presidentEmail)) push(errors, "directiva", "presidentEmail", "Email del presidente inválido");
-  if (blank(club.contactName)) push(errors, "directiva", "contactName", "Escriba el contacto principal");
-  if (!isPhone(club.contactPhone)) push(errors, "directiva", "contactPhone", "Teléfono del contacto inválido");
-  if (!blank(club.contactEmail) && !isEmail(club.contactEmail)) push(errors, "directiva", "contactEmail", "Email del contacto inválido");
+  if (!blank(club.phone) && !isPhone(club.phone)) push(errors, "club", "phone", "Teléfono del club inválido (10 dígitos)");
   if (blank(club.insuranceCompany) || blank(club.insuranceNumber)) {
     push(warnings, "seguro", "insuranceNumber", "Falta la póliza de seguro de accidentes (requerida para enviar equipos)");
   }
+  if (blank(club.shirtColor) || blank(club.numberColor) || blank(club.pantsColor)) push(warnings, "colores", "shirtColor", "Escoja los colores del club (camiseta, números y pantalón)");
   if (blank(club.courtName)) push(warnings, "cancha", "courtName", "Indique su cancha sede");
   const dates = parseCourtDates(club.courtDates);
   if (!dates.length) push(warnings, "cancha", "courtDates", "Marque las fechas disponibles de su cancha antes del 30 de diciembre");
@@ -177,6 +250,9 @@ export function validateTeam(team, players, { club = {}, otherTeams = [], files 
   });
 
   // --- Club prerequisites
+  if (blank(club.presidentName) || !isPhone(club.presidentPhone)) {
+    push(errors, "club", "presidentName", "Complete el nombre y teléfono del presidente del club (Perfil del club → Presidente)");
+  }
   if (blank(club.insuranceCompany) || blank(club.insuranceNumber)) {
     push(errors, "club", "insuranceNumber", "El club debe registrar su póliza de seguro de accidentes (Perfil del club → Seguro)");
   }

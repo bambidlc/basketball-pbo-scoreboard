@@ -2,6 +2,9 @@ export type Issue = { section: string; field: string; message: string; player?: 
 export type Validation = { errors: Issue[]; warnings: Issue[] };
 export type CourtDate = { date: string; slot: "am" | "pm" | "day" };
 
+/** A person in charge of the club. Each one with an email can open the club's portal. */
+export type Manager = { name: string; role: string; phone: string; email: string };
+
 export type Club = {
   id: number;
   name: string;
@@ -22,6 +25,11 @@ export type Club = {
   contactRole: string;
   contactPhone: string;
   contactEmail: string;
+  managers: Manager[];
+  /** Stored as "Nombre (#HEX)", like a team's uniform colors. */
+  shirtColor: string;
+  numberColor: string;
+  pantsColor: string;
   insuranceCompany: string;
   insuranceNumber: string;
   insuranceExpiry: string;
@@ -52,6 +60,8 @@ export type DirectoryClub = {
   /** False for clubs preloaded from the ACB's 2026 lists that nobody has activated yet (no access email). */
   claimed: boolean;
   emailHint: string;
+  /** Masked emails of every encargado who can open the club's portal. */
+  emailHints: string[];
   profile: { missing: number; recommended: number; items: string[] };
   teams: { total: number; draft: number; changes: number; submitted: number; approved: number };
 };
@@ -109,6 +119,8 @@ export type Team = TeamSummary & {
   extraFee: number;
   shortsFee: number;
   uniformSummary: string;
+  /** Bumped by the server on every save (two devices editing the same team). */
+  rev: number;
   certify: boolean;
   certifyName: string;
   certifyOn: string;
@@ -149,4 +161,4 @@ export type TeamPayload = {
   otherTeams: TeamSummary[];
 };
 
-export type MePayload = { club: Club; teams: TeamSummary[]; clubValidation: Validation };
+export type MePayload = { club: Club; teams: TeamSummary[]; clubValidation: Validation; /** Email of the encargado signed in on this device. */ me?: string };

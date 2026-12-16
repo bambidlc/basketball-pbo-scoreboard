@@ -1,7 +1,8 @@
 // "Mi club": the single entry point for clubs. Search the clubs already in the
-// portal and see each one's status; if it's yours, get a code and go complete
-// what's missing; if it isn't there, request it right here. Every state lives
-// in the URL (?club=, ?solicitar=, ?email=) so the browser's back button works.
+// portal; if yours is there, enter with your email; if it isn't, create it right
+// here and go straight in (no approval step). A device that already signed in
+// gets a one-tap way back. Every state lives in the URL (?club=, ?solicitar=,
+// ?email=) so the browser's back button and a refresh both work.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
@@ -12,16 +13,18 @@ import {
   CircleCheck,
   Clock3,
   KeyRound,
+  LogIn,
   Mail,
   Phone,
   Plus,
   RefreshCw,
   Search,
-  ShieldCheck,
   Users,
   X,
+  Zap,
 } from "lucide-react";
 import { api } from "../api";
+import { forget, recall, remember, type Remembered } from "../session";
 import { Footer, TopBar } from "../components/Brand";
 import { Alert, EmailField } from "../components/ui";
 import { VerifyCode } from "../components/VerifyCode";
@@ -36,11 +39,36 @@ import type { DirectoryClub } from "../types";
 // ---------------------------------------------------------------- data
 let directoryCache: { at: number; clubs: DirectoryClub[]; loginCode: boolean } | null = null;
 
+type SignedIn = { next?: string; clubId?: number; clubName?: string };
+
 /** Opens the club portal after a successful sign-in (keeps a /portal… `next`). */
-function enterPortal() {
+function enterPortal(welcome = false) {
   clearPortalCache();
   const next = new URLSearchParams(window.location.search).get("next");
-  navigate(next && next.startsWith("/portal") ? next : "/portal", { replace: true });
+  navigate(next && next.startsWith("/portal") ? next : welcome ? "/portal?bienvenida=1" : "/portal", { replace: true });
+}
+
+/** Signs in with an encargado's email and remembers it on this device for next time. */
+async function signIn(email: string, clubId?: number) {
+  const result = await api.post<SignedIn>(clubId ? `/api/clubs/${clubId}/enter` : "/api/login/request", { email });
+  if (result.clubId) remember({ clubId: result.clubId, clubName: result.clubName || "", email });
+  return result;
+}
+
+/** The club already signed in on this device (a session lasts months), if any. */
+function useOpenSession() {
+  const [session, setSession] = useState<{ id: number; name: string } | null>(null);
+  useEffect(() => {
+    let alive = true;
+    api
+      .get<{ club: { id: number; name: string } | null }>("/api/session", { retries: 1 })
+      .then((result) => alive && setSession(result.club))
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
+  return session;
 }
 
 function useDirectory() {
@@ -80,7 +108,7 @@ function EnterWithEmail({ initialEmail, onBack }: { initialEmail: string; onBack
     setBusy(true);
     setError("");
     try {
-      await api.post("/api/login/request", { email: value });
+      await signIn(value);
       enterPortal();
     } catch (e) {
       setError((e as Error).message);
@@ -99,8 +127,8 @@ function EnterWithEmail({ initialEmail, onBack }: { initialEmail: string; onBack
         <Mail />
       </span>
       <h2 className="h2">Entre al portal</h2>
-      <p className="muted">Escriba el email de acceso de su club para entrar a crear y completar sus equipos.</p>
-      <EmailField label="Email de acceso del club" value={email} onChange={setEmail} error={error || undefined} autoFocus={!initialEmail} />
+      <p className="muted">Escriba su email (el de cualquier encargado del club) para continuar donde lo dejó.</p>
+      <EmailField label="Su email" value={email} onChange={setEmail} error={error || undefined} autoFocus={!initialEmail} />
       <button className="btn btn--primary btn--lg btn--block" disabled={busy}>
         {busy ? "Entrando…" : "Entrar al portal"} {!busy && <ArrowRight />}
       </button>
@@ -112,10 +140,53 @@ function EnterWithEmail({ initialEmail, onBack }: { initialEmail: string; onBack
 }
 
 const STEPS = [
-  { title: "Busque su club", text: "Vea si ya está y qué le falta. Si no aparece, solicítelo." },
-  { title: "Entre al portal", text: "Con el email de acceso del club." },
-  { title: "Complete lo que falte", text: "Perfil, equipos y jugadores. Luego envíe a la ACB." },
+  { title: "Busque o cree su club", text: "Si no aparece, lo crea en un minuto. Sin esperar aprobación." },
+  { title: "Registre equipos y jugadores", text: "A su ritmo: se guarda solo y puede continuar otro día." },
+  { title: "Envíe e imprima", text: "Envíe cada equipo a la ACB e imprima sus documentos." },
 ];
+
+/** One tap back in: an open session, or the email this device used last time. */
+function WelcomeBack({ session, last, onForget }: { session: { id: number; name: string } | null; last: Remembered | null; onForget: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  if (!session && !last) return null;
+  const name = session?.name || last?.clubName || "su club";
+  const go = async () => {
+    if (session) return enterPortal();
+    setBusy(true);
+    setError("");
+    try {
+      await signIn(last!.email);
+      enterPortal();
+    } catch (e) {
+      setError((e as Error).message);
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="mc-back" role="region" aria-label="Continuar con su club">
+      <span className="mc-back__icon">
+        <Zap />
+      </span>
+      <div className="mc-back__text">
+        <span>{session ? "Sesión abierta en este dispositivo" : "Bienvenido de vuelta"}</span>
+        <b>{name}</b>
+        {!session && last && <small>{last.email}</small>}
+        {error && <small className="mc-back__error">{error}</small>}
+      </div>
+      <div className="mc-back__actions">
+        <button type="button" className="btn btn--primary" onClick={() => void go()} disabled={busy}>
+          {busy ? "Entrando…" : "Continuar"} {!busy && <ArrowRight />}
+        </button>
+        {!session && (
+          <button type="button" className="mc-back__not" onClick={onForget}>
+            No soy yo
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
 
 function Avatar({ club, large }: { club: Pick<DirectoryClub, "id" | "name">; large?: boolean }) {
   return (
@@ -132,12 +203,6 @@ function StatusBadge({ club }: { club: DirectoryClub }) {
         <KeyRound /> Sin activar
       </span>
     );
-  if (club.state === "pending")
-    return (
-      <span className="mc-badge mc-badge--warn">
-        <Clock3 /> Email sin confirmar
-      </span>
-    );
   if (club.review === "verified")
     return (
       <span className="mc-badge mc-badge--ok">
@@ -145,8 +210,8 @@ function StatusBadge({ club }: { club: DirectoryClub }) {
       </span>
     );
   return (
-    <span className="mc-badge mc-badge--info">
-      <ShieldCheck /> En revisión ACB
+    <span className="mc-badge mc-badge--ok">
+      <CircleCheck /> Activo
     </span>
   );
 }
@@ -203,7 +268,7 @@ function ClubRow({ club, query, onOpen }: { club: DirectoryClub; query: string; 
       <span className="club-row__side">
         <StatusBadge club={club} />
         <span className="club-row__go">
-          <span className="club-row__go-text">Ver estado</span> <ArrowRight />
+          <span className="club-row__go-text">{club.claimed ? "Entrar" : "Activar"}</span> <ArrowRight />
         </span>
       </span>
     </button>
@@ -278,7 +343,7 @@ function SearchView({
     setEmailBusy(true);
     setEmailError("");
     try {
-      const result = await api.post<{ next?: string }>("/api/login/request", { email: value });
+      const result = await signIn(value);
       if (result.next === "portal") enterPortal();
       else goEmail(value);
     } catch (e) {
@@ -339,7 +404,7 @@ function SearchView({
             <Building2 />
             {total ? (
               <p>
-                No encontramos <b>«{query}»</b> entre los clubes del portal. Revise cómo lo escribió o pruebe con el municipio.
+                No encontramos <b>«{query}»</b> entre los clubes del portal. Revise cómo lo escribió, pruebe con el municipio o créelo abajo.
               </p>
             ) : (
               <p>
@@ -356,17 +421,17 @@ function SearchView({
         </span>
         <div className="mc-cta__text">
           <b>¿Su club no aparece?</b>
-          <span>Solicite su inscripción aquí mismo. Toma unos 5 minutos y luego entra directo a crear sus equipos.</span>
+          <span>Créelo aquí mismo. Toma un minuto y entra directo a registrar sus equipos: no hay que esperar aprobación.</span>
         </div>
         <button type="button" className={`btn ${noMatch ? "btn--primary" : "btn--blue"}`} onClick={startRequest}>
-          {query.trim() && noMatch ? `Solicitar «${query.trim().slice(0, 28)}»` : "Solicitar inscripción"} <ArrowRight />
+          {query.trim() && noMatch ? `Crear «${query.trim().slice(0, 28)}»` : "Crear mi club"} <ArrowRight />
         </button>
       </div>
 
       <div className="mc-email">
         {!emailOpen ? (
           <button type="button" className="mc-email__toggle" onClick={() => setEmailOpen(true)}>
-            <Mail /> ¿Prefiere entrar con el email del club?
+            <LogIn /> ¿Ya está inscrito? Entre con su email
           </button>
         ) : (
           <form
@@ -376,7 +441,7 @@ function SearchView({
               void sendEmail();
             }}
           >
-            <EmailField label="Email de acceso del club" value={email} onChange={setEmail} error={emailError || undefined} autoFocus />
+            <EmailField label="Su email (el de un encargado del club)" value={email} onChange={setEmail} error={emailError || undefined} autoFocus />
             <button className="btn btn--blue" disabled={emailBusy}>
               {loginCode ? (emailBusy ? "Enviando…" : "Enviarme el código") : emailBusy ? "Entrando…" : "Entrar"}
             </button>
@@ -447,17 +512,18 @@ function ClubView({
   // While codes are off, the club's access email alone opens its portal.
   const enter = async () => {
     const value = email.trim().toLowerCase();
-    if (!isEmail(value)) return setError("Escriba el email de acceso del club.");
+    if (!isEmail(value)) return setError("Escriba su email (el de un encargado del club).");
     setSending(true);
     setError("");
     try {
-      await api.post(`/api/clubs/${club.id}/enter`, { email: value });
+      await signIn(value, club.id);
       enterPortal();
     } catch (e) {
       setError((e as Error).message);
       setSending(false);
     }
   };
+  const hints = club.emailHints?.length ? club.emailHints : club.emailHint ? [club.emailHint] : [];
 
   const todo = pendingSteps(club);
   const t = club.teams;
@@ -485,8 +551,8 @@ function ClubView({
               <StatusItem tone="ok" title={club.claimed ? "Club registrado" : "Club en la lista de la ACB"}>
                 {club.claimed ? "Ya está en el portal de la ACB." : "Participó en el Torneo 2026. Ya está en el portal, listo para activar."}
               </StatusItem>
-              <StatusItem tone={club.claimed && club.state === "active" ? "ok" : "warn"} title="Acceso por email">
-                {!club.claimed ? "Sin activar: todavía no tiene email de acceso" : club.state === "active" ? `Confirmado · ${club.emailHint}` : `Sin confirmar · ${club.emailHint}`}
+              <StatusItem tone={club.claimed ? "ok" : "warn"} title="Encargados con acceso">
+                {!club.claimed ? "Sin activar: todavía nadie tiene acceso" : hints.join(" · ")}
               </StatusItem>
               <StatusItem tone={!club.claimed || club.profile.missing + club.profile.recommended ? "warn" : "ok"} title="Perfil del club">
                 {!club.claimed
@@ -499,9 +565,6 @@ function ClubView({
               </StatusItem>
               <StatusItem tone={teamsTone} title="Equipos">
                 {teamsLine(t)}
-              </StatusItem>
-              <StatusItem tone={club.review === "verified" ? "ok" : "info"} title="Revisión de la ACB">
-                {club.review === "verified" ? "Club verificado por la ACB." : "La ACB revisará el club. Puede seguir trabajando mientras tanto."}
               </StatusItem>
             </ul>
             {todo.length ? (
@@ -528,14 +591,14 @@ function ClubView({
                 </span>
                 <div className="h3">¿Es su club? Actívelo</div>
                 <p>
-                  <b>{club.name}</b> ya está en la lista de clubes de la ACB. Complete los datos del club y escoja el email de acceso; luego entrará directo a
-                  inscribir sus equipos.
+                  <b>{club.name}</b> ya está en la lista de clubes de la ACB. Indique quiénes son sus encargados (toma un minuto) y entra directo a registrar
+                  sus equipos. No hay que esperar aprobación.
                 </p>
                 <button type="button" className="btn btn--primary btn--lg btn--block" onClick={() => onClaim(club.id)}>
                   Activar mi club <ArrowRight />
                 </button>
                 <p className="small mc-access__help">
-                  Solo una persona del club debe activarlo. ¿Ya alguien lo activó o tiene dudas? Llame a la ACB (Prof. Bobby Ramírez) al{" "}
+                  Lo activa una persona y luego puede añadir a los demás encargados. ¿Dudas? Llame a la ACB (Prof. Bobby Ramírez) al{" "}
                   <a href="tel:+17876324848">787-632-4848</a>.
                 </p>
               </div>
@@ -552,14 +615,15 @@ function ClubView({
                 </span>
                 <div className="h3">¿Es su club?</div>
                 <p>
-                  Entre para completar lo que falta. Escriba el email de acceso del club: <b>{club.emailHint}</b>
+                  Entre para continuar donde lo dejó. Escriba su email: <b>{hints.join(" · ")}</b>
                 </p>
-                <EmailField label="Email de acceso del club" value={email} onChange={setEmail} error={error || undefined} />
+                <EmailField label="Su email" value={email} onChange={setEmail} error={error || undefined} />
                 <button className="btn btn--primary btn--lg btn--block" disabled={sending}>
                   {sending ? "Entrando…" : "Entrar al portal"} {!sending && <ArrowRight />}
                 </button>
                 <p className="small mc-access__help">
-                  ¿No recuerda el email o ya no lo usa? Llame a la ACB (Prof. Bobby Ramírez) al <a href="tel:+17876324848">787-632-4848</a>.
+                  ¿Su email no está entre los encargados? Pídale a un encargado que lo añada en «Perfil del club», o llame a la ACB (Prof. Bobby Ramírez)
+                  al <a href="tel:+17876324848">787-632-4848</a>.
                 </p>
               </form>
             ) : !sent ? (
@@ -604,9 +668,8 @@ function Aside() {
       <div className="mc-side">
         <div className="h3">Qué va a necesitar</div>
         <ul className="reqs">
-          <li>Datos del club, del presidente y de un contacto principal.</li>
-          <li>Póliza de seguro de accidentes del club.</li>
-          <li>Cancha sede y fechas disponibles (puede completarlas después).</li>
+          <li>Para crear el club: nombre, municipio y un encargado con email.</li>
+          <li>Luego, a su ritmo: presidente, póliza de seguro, cancha sede y fechas.</li>
           <li>Por equipo: dirigentes con tarjeta federativa, colores y hasta 13 jugadores con certificado de nacimiento.</li>
         </ul>
       </div>
@@ -650,6 +713,8 @@ export function MyClub() {
   const next = params.get("next") || "";
   const { clubs, loginCode, loading, error, reload } = useDirectory();
   const [query, setQuery] = useState("");
+  const session = useOpenSession();
+  const [last, setLast] = useState<Remembered | null>(() => recall());
 
   const go = (values: Record<string, string> = {}) => {
     const p = new URLSearchParams();
@@ -660,7 +725,6 @@ export function MyClub() {
   };
 
   const view = email ? "verify" : requesting ? "request" : clubId ? "club" : "search";
-  const stepIndex = view === "search" || view === "request" ? 0 : 1;
   const selected = clubs?.find((c) => c.id === clubId);
 
   // Moving between views keeps the steps and the new content in sight
@@ -670,7 +734,7 @@ export function MyClub() {
   useEffect(() => {
     if (lastView.current === viewKey) return;
     lastView.current = viewKey;
-    document.querySelector(".mc-steps")?.scrollIntoView({ block: "start" });
+    window.scrollTo({ top: 0 });
   }, [viewKey]);
 
   // A new request or a fresh sign-in should show up in the list right away.
@@ -691,10 +755,10 @@ export function MyClub() {
         <VerifyCode
           target={{ email }}
           shownEmail={email}
-          title={justRequested ? "¡Solicitud enviada!" : "Revise su email"}
+          title={justRequested ? "¡Club creado!" : "Revise su email"}
           intro={
             justRequested
-              ? "Para confirmar su email y entrar a crear sus equipos, escriba el código de 6 dígitos que enviamos a"
+              ? "Su club ya está creado. Para entrar, escriba el código de 6 dígitos que enviamos a"
               : "Escriba el código de 6 dígitos que enviamos a"
           }
           onBack={() => go()}
@@ -723,7 +787,7 @@ export function MyClub() {
         clubs={clubs || []}
         onCancel={() => (clubId ? go({ club: String(clubId) }) : go())}
         loginCode={loginCode}
-        onSubmitted={(value, signedIn) => (signedIn ? enterPortal() : go({ email: value, nuevo: "1" }))}
+        onSubmitted={(value, signedIn, created) => (signedIn ? enterPortal(created) : go({ email: value, nuevo: "1" }))}
         onShowClub={(id) => go({ club: String(id) })}
       />
     );
@@ -739,6 +803,15 @@ export function MyClub() {
     );
   } else {
     content = (
+      <>
+        <WelcomeBack
+          session={session}
+          last={last}
+          onForget={() => {
+            forget();
+            setLast(null);
+          }}
+        />
       <SearchView
         clubs={clubs}
         loading={loading}
@@ -751,39 +824,45 @@ export function MyClub() {
         goEmail={(value) => go({ email: value })}
         loginCode={loginCode}
       />
+      </>
     );
   }
 
+  const focus = view !== "search"; // one thing on screen: the club, the sign-in or the form
   return (
     <>
       <TopBar />
-      <section className="mc-head">
+      <section className={`mc-head${focus ? " mc-head--compact" : ""}`}>
         <div className="wrap">
           <p className="eyebrow">Portal de clubes · Torneo #30</p>
           <h1 className="display">
-            Su club, <em>en un solo lugar</em>
+            Registre su <em>Club y Equipos</em>
           </h1>
-          <p className="mc-head__lead">
-            Busque su club para ver el estado de su inscripción. Si ya está, entre con el email del club y complete lo que falte. Si no aparece, solicite su inscripción
-            aquí mismo.
-          </p>
-          <ol className="mc-steps" aria-label="Pasos">
-            {STEPS.map((s, i) => (
-              <li key={s.title} className={i < stepIndex ? "is-done" : i === stepIndex ? "is-current" : ""} aria-current={i === stepIndex ? "step" : undefined}>
-                <span className="mc-steps__num">{i < stepIndex ? <CircleCheck /> : i + 1}</span>
-                <span className="mc-steps__text">
-                  <b>{s.title}</b>
-                  <small>{s.text}</small>
-                </span>
-              </li>
-            ))}
-          </ol>
+          {!focus && (
+            <>
+              <p className="mc-head__lead">
+                Busque su club y entre con su email. Si no aparece, créelo en un minuto y empiece a registrar equipos y jugadores de inmediato. Todo se guarda
+                solo: puede dejarlo a mitad y continuar cuando quiera.
+              </p>
+              <ol className="mc-steps" aria-label="Cómo funciona">
+                {STEPS.map((s, i) => (
+                  <li key={s.title}>
+                    <span className="mc-steps__num">{i + 1}</span>
+                    <span className="mc-steps__text">
+                      <b>{s.title}</b>
+                      <small>{s.text}</small>
+                    </span>
+                  </li>
+                ))}
+              </ol>
+            </>
+          )}
         </div>
       </section>
       <main className="mc-main" id="mi-club-main">
-        <div className={`wrap mc-grid${view === "request" ? " mc-grid--wide" : ""}`}>
+        <div className={`wrap mc-grid${view === "request" ? " mc-grid--focus" : ""}`}>
           <div className="mc-col">{content}</div>
-          <Aside />
+          {view !== "request" && <Aside />}
         </div>
       </main>
       <Footer />

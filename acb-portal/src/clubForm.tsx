@@ -1,32 +1,28 @@
 import type { ReactNode } from "react";
-import { Building2, CalendarDays, MapPinned, ShieldCheck, UserRound } from "lucide-react";
+import { Building2, CalendarDays, MapPinned, Palette, ShieldCheck, UserRound } from "lucide-react";
 import { MUNICIPALITIES } from "../shared/tournament.js";
 import { parseCourtDates } from "../shared/validation.js";
 import { CourtDatesPicker } from "./components/CourtDatesPicker";
+import { ColorChooser, Jersey } from "./components/Jersey";
 import { Check, EmailField, PhoneField, SelectField, TextArea, TextField } from "./components/ui";
+import type { Manager } from "./types";
 import type { Club, CourtDate, Issue } from "./types";
 
 export type ClubDraft = Partial<Club> & { courtDates?: CourtDate[] | string };
-export type SetClub = <K extends keyof Club>(key: K, value: Club[K] | CourtDate[]) => void;
+export type SetClub = <K extends keyof Club>(key: K, value: Club[K] | CourtDate[] | Manager[]) => void;
 
 export const EMPTY_CLUB: ClubDraft = {
   name: "",
   acronym: "",
   phone: "",
   municipality: "",
-  address: "",
-  zip: "",
-  founded: "",
-  website: "",
-  facebook: "",
-  instagram: "",
+  shirtColor: "",
+  numberColor: "",
+  pantsColor: "",
   presidentName: "",
   presidentPhone: "",
   presidentEmail: "",
-  contactName: "",
-  contactRole: "",
-  contactPhone: "",
-  contactEmail: "",
+  managers: [],
   insuranceCompany: "",
   insuranceNumber: "",
   insuranceExpiry: "",
@@ -69,13 +65,23 @@ export function ClubInfoSection({ club, set, issues }: Props) {
         <TextField className="span-2" label="Nombre del club" required value={club.name || ""} onChange={(v) => set("name", v)} error={errorFor(issues, "name")} maxLength={120} placeholder="Club de Baloncesto …" />
         <TextField label="Siglas" value={club.acronym || ""} onChange={(v) => set("acronym", v.toUpperCase())} maxLength={20} placeholder="CBF" hint="Opcional · se usa en los nombres de equipos" />
         <SelectField label="Municipio" required value={club.municipality || ""} onChange={(v) => set("municipality", v)} options={MUNICIPALITIES} error={errorFor(issues, "municipality")} />
-        <PhoneField label="Teléfono del club" required value={club.phone || ""} onChange={(v) => set("phone", v)} error={errorFor(issues, "phone")} />
-        <TextField label="Año de fundación" value={club.founded || ""} onChange={(v) => set("founded", v.replace(/\D/g, "").slice(0, 4))} inputMode="numeric" placeholder="1998" />
-        <TextField className="span-2" label="Dirección postal" value={club.address || ""} onChange={(v) => set("address", v)} maxLength={200} placeholder="PO Box / calle, urbanización" />
-        <TextField label="Código postal" value={club.zip || ""} onChange={(v) => set("zip", v.replace(/[^\d-]/g, "").slice(0, 10))} inputMode="numeric" placeholder="00901" />
-        <TextField label="Sitio web" value={club.website || ""} onChange={(v) => set("website", v)} inputMode="url" placeholder="https://" />
-        <TextField label="Facebook" value={club.facebook || ""} onChange={(v) => set("facebook", v)} placeholder="facebook.com/miclub" />
-        <TextField label="Instagram" value={club.instagram || ""} onChange={(v) => set("instagram", v)} placeholder="@miclub" />
+        <PhoneField label="Teléfono del club" value={club.phone || ""} onChange={(v) => set("phone", v)} error={errorFor(issues, "phone")} />
+      </div>
+    </Section>
+  );
+}
+
+/** The same three colors and color chart as the uniform form of each team. */
+export function ColoresSection({ club, set, disabled }: Props) {
+  return (
+    <Section icon={<Palette />} title="Colores del club" sub="Escójalos de la carta de colores oficial. Los equipos nuevos empiezan con estos colores." id="colores">
+      <div className="uniform-layout">
+        <ColorChooser
+          value={{ shirtColor: club.shirtColor, numberColor: club.numberColor, pantsColor: club.pantsColor }}
+          onChange={(slot, color) => set(slot, color)}
+          disabled={disabled}
+        />
+        <Jersey shirt={club.shirtColor || ""} numbers={club.numberColor || ""} pants={club.pantsColor || ""} number="27" name={club.acronym || "ACB"} />
       </div>
     </Section>
   );
@@ -83,15 +89,11 @@ export function ClubInfoSection({ club, set, issues }: Props) {
 
 export function DirectivaSection({ club, set, issues }: Props) {
   return (
-    <Section icon={<UserRound />} title="Directiva y contacto" sub="El presidente firma la autorización de la liga. El contacto principal recibe los avisos de la ACB." id="directiva">
+    <Section icon={<UserRound />} title="Presidente del club" sub="Firma la autorización de la liga. Hace falta antes de enviar un equipo." id="directiva">
       <div className="grid grid--3">
-        <TextField label="Presidente del club" required value={club.presidentName || ""} onChange={(v) => set("presidentName", v)} error={errorFor(issues, "presidentName")} maxLength={120} />
+        <TextField label="Nombre del presidente" required value={club.presidentName || ""} onChange={(v) => set("presidentName", v)} error={errorFor(issues, "presidentName")} maxLength={120} />
         <PhoneField label="Teléfono del presidente" required value={club.presidentPhone || ""} onChange={(v) => set("presidentPhone", v)} error={errorFor(issues, "presidentPhone")} />
         <EmailField label="Email del presidente" value={club.presidentEmail || ""} onChange={(v) => set("presidentEmail", v)} error={errorFor(issues, "presidentEmail")} />
-        <TextField label="Contacto principal" required value={club.contactName || ""} onChange={(v) => set("contactName", v)} error={errorFor(issues, "contactName")} maxLength={120} />
-        <TextField label="Rol del contacto" value={club.contactRole || ""} onChange={(v) => set("contactRole", v)} placeholder="Apoderado general, secretario…" maxLength={60} />
-        <PhoneField label="Teléfono del contacto" required value={club.contactPhone || ""} onChange={(v) => set("contactPhone", v)} error={errorFor(issues, "contactPhone")} />
-        <EmailField className="span-2" label="Email del contacto" value={club.contactEmail || ""} onChange={(v) => set("contactEmail", v)} error={errorFor(issues, "contactEmail")} />
       </div>
     </Section>
   );

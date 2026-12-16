@@ -47,13 +47,22 @@ export const CLUB = {
     f("x_website", "Sitio web", "char", { portal: "rw", max: 200 }),
     f("x_facebook", "Facebook", "char", { portal: "rw", max: 200 }),
     f("x_instagram", "Instagram", "char", { portal: "rw", max: 200 }),
+    // The club's colors: same chart as the uniform form; new teams start with them.
+    f("x_shirt_color", "Color de camiseta", "char", { portal: "rw", max: 60 }),
+    f("x_number_color", "Color letras y números", "char", { portal: "rw", max: 60 }),
+    f("x_pants_color", "Color de pantalón", "char", { portal: "rw", max: 60 }),
     f("x_president_name", "Presidente: nombre", "char", { portal: "rw", max: 120, required: true }),
     f("x_president_phone", "Presidente: teléfono", "char", { portal: "rw", max: 30, kind: "phone", required: true }),
     f("x_president_email", "Presidente: email", "char", { portal: "rw", max: 120, kind: "email" }),
-    f("x_contact_name", "Contacto principal: nombre", "char", { portal: "rw", max: 120, required: true }),
-    f("x_contact_role", "Contacto principal: rol", "char", { portal: "rw", max: 60 }),
-    f("x_contact_phone", "Contacto principal: teléfono", "char", { portal: "rw", max: 30, kind: "phone", required: true }),
-    f("x_contact_email", "Contacto principal: email", "char", { portal: "rw", max: 120, kind: "email" }),
+    f("x_contact_name", "Contacto principal: nombre", "char", { portal: "r", max: 120, required: true }),
+    f("x_contact_role", "Contacto principal: rol", "char", { portal: "r", max: 60 }),
+    f("x_contact_phone", "Contacto principal: teléfono", "char", { portal: "r", max: 30, kind: "phone", required: true }),
+    f("x_contact_email", "Contacto principal: email", "char", { portal: "r", max: 120, kind: "email" }),
+    // People in charge of the club. Every one with an email can open the club's portal.
+    // The first one is mirrored into x_email and the x_contact_* fields by the server.
+    f("x_managers", "Encargados (JSON)", "text", { portal: "rw", json: "managers" }),
+    f("x_managers_text", "Encargados del club", "text"),
+    f("x_access_emails", "Emails con acceso al portal", "text"),
     f("x_insurance_company", "Seguro de accidentes: compañía", "char", { portal: "rw", max: 120 }),
     f("x_insurance_number", "Seguro de accidentes: # póliza", "char", { portal: "rw", max: 60 }),
     f("x_insurance_expiry", "Seguro de accidentes: vence", "date", { portal: "rw" }),
@@ -64,7 +73,7 @@ export const CLUB = {
     f("x_court_indoor", "Cancha techada", "boolean", { portal: "rw" }),
     f("x_court_scoreboard", "Cancha con pizarra electrónica", "boolean", { portal: "rw" }),
     f("x_court_notes", "Cancha: notas", "text", { portal: "rw", max: 1000 }),
-    f("x_court_dates", "Disponibilidad de cancha (JSON)", "text", { portal: "rw", json: true }),
+    f("x_court_dates", "Disponibilidad de cancha (JSON)", "text", { portal: "rw", json: "courtDates" }),
     f("x_court_dates_text", "Disponibilidad de cancha", "text"),
     f("x_comments", "Comentarios del club", "text", { portal: "rw", max: 2000 }),
     f("x_logo", "Logo del club", "binary", { file: true }),
@@ -166,6 +175,9 @@ export const TEAM = {
     f("x_certify_name", "Certificado por", "char", { portal: "r" }),
     f("x_certify_on", "Certificado el", "datetime", { portal: "r" }),
     f("x_notes", "Notas del club", "text", { portal: "rw", max: 2000 }),
+    // Bumped on every save from the portal, so two people editing the same team
+    // from different devices cannot silently overwrite each other.
+    f("x_rev", "Revisión (control de cambios)", "integer", { portal: "r" }),
     f("x_player_ids", "Jugadores", "one2many", { relation: "x_acb_player", relationField: "x_team_id" }),
   ],
 };

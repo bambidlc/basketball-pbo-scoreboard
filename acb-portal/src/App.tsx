@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { Link, navigate, useLocation } from "./router";
 import { Footer, TopBar } from "./components/Brand";
 import { Toasts } from "./components/ui";
+import { ConnectionBar } from "./components/ConnectionBar";
 import { PortalLayout } from "./portal";
 import { MyClub } from "./pages/MyClub";
 import { Dashboard } from "./pages/Dashboard";
@@ -58,6 +59,7 @@ export function App() {
 
   return (
     <>
+      <ConnectionBar />
       {page}
       <Toasts />
     </>

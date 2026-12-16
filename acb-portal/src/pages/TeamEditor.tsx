@@ -11,6 +11,7 @@ import {
   ClipboardCheck,
   Cloud,
   CloudOff,
+  CloudUpload,
   FileSignature,
   FileText,
   IdCard,
@@ -23,18 +24,20 @@ import {
   Shirt,
   ShieldCheck,
   Trash2,
-  Undo2,
+  Pencil,
   UserRound,
   Users,
 } from "lucide-react";
 import { api, ApiError } from "../api";
 import { Footer } from "../components/Brand";
 import { FileUpload } from "../components/FileUpload";
-import { colorHex, ColorPicker, Jersey } from "../components/Jersey";
+import { colorHex, ColorChooser, Jersey } from "../components/Jersey";
 import { Alert, CenterLoad, Check, EmailField, PhoneField, Progress, Seg, SelectField, StateBadge, TextArea, TextField, toast } from "../components/ui";
 import { errorFor } from "../clubForm";
 import { usePortal } from "../portal";
 import { Link, navigate } from "../router";
+import { drafts } from "../session";
+import { useUploadDone } from "../uploads";
 import {
   ADULT_SIZES,
   CATEGORIES,
@@ -88,8 +91,20 @@ const SIZE_OPTIONS = [
 ];
 const WAISTS = Array.from({ length: 14 }, (_, i) => String(26 + i * 2)).map((w) => ({ value: w, label: `${w}"` }));
 
+/** Unsaved edits kept on this device until the server has them (refresh, closed tab, dead signal). */
+type LocalDraft = { at: number; rev: number; team: Record<string, unknown>; players: (Record<string, unknown> & { key: string })[] };
+const draftKey = (id: number) => `acb-team-draft-${id}`;
+const RETRY_MS = [3000, 6000, 12_000, 20_000, 30_000];
+
 let keySeed = 0;
 const newKey = () => `n${Date.now().toString(36)}${(keySeed++).toString(36)}`;
+
+const PLAYER_CONTENT_KEYS = PLAYER_KEYS.filter((k) => k !== "id");
+const text = (value: unknown) => (value === null || value === undefined || value === false ? "" : String(value).trim());
+/** The same values in both, ignoring empty-vs-missing and stray spaces. */
+function sameFields(a: object, b: object, keys: readonly string[]) {
+  return keys.every((k) => text((a as Record<string, unknown>)[k]) === text((b as Record<string, unknown>)[k]));
+}
 
 function pick<T extends object>(obj: T, keys: readonly string[]) {
   const out: Record<string, unknown> = {};
@@ -131,10 +146,24 @@ export function TeamEditor({ id }: { id: number }) {
   const [team, setTeam] = useState<Team | null>(null);
   const [players, setPlayers] = useState<Player[]>([]);
   const [otherTeams, setOtherTeams] = useState<TeamSummary[]>([]);
-  const [tab, setTab] = useState<TabId>("equipo");
+  const [tab, setTabState] = useState<TabId>(() => {
+    // A refresh comes back to the same step.
+    const saved = window.sessionStorage.getItem(`acb-team-tab-${id}`);
+    return TABS.some((t) => t.id === saved) ? (saved as TabId) : "equipo";
+  });
+  const setTab = (next: TabId) => {
+    setTabState(next);
+    try {
+      window.sessionStorage.setItem(`acb-team-tab-${id}`, next);
+    } catch {
+      /* ignore */
+    }
+  };
   const [open, setOpen] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
-  const [saveState, setSaveState] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [saveState, setSaveState] = useState<"idle" | "saving" | "saved" | "error" | "offline">("idle");
+  const [conflict, setConflict] = useState(false);
+  const [retryTick, setRetryTick] = useState(0);
   const [showErrors, setShowErrors] = useState(false);
   const [certify, setCertify] = useState(false);
   const [certifyName, setCertifyName] = useState("");
@@ -146,29 +175,97 @@ export function TeamEditor({ id }: { id: number }) {
   const versionRef = useRef(0);
   const dirtyRef = useRef(false);
   const savingRef = useRef<Promise<unknown> | null>(null);
+  const revRef = useRef(0);
+  const failuresRef = useRef(0);
+  const forceRef = useRef(false);
   teamRef.current = team;
   playersRef.current = players;
   dirtyRef.current = dirty;
 
   const applyPayload = useCallback((payload: TeamPayload) => {
+    revRef.current = payload.team.rev || 0;
     setTeam(payload.team);
     setPlayers(payload.players.map((p) => ({ ...p, key: `p${p.id}` })));
     setOtherTeams(payload.otherTeams);
     setCertifyName((v) => v || payload.team.coachName || "");
   }, []);
 
+  /** Puts back edits that never reached the server (kept on this device). */
+  const restoreDraft = useCallback(
+    (payload: TeamPayload) => {
+      const draft = drafts.load<LocalDraft>(draftKey(id));
+      if (!draft?.team || !Array.isArray(draft.players)) return;
+      const editable = payload.team.state === "draft" || payload.team.state === "changes";
+      const serverById = new Map(payload.players.map((p) => [p.id, p]));
+      const draftIds = new Set(draft.players.map((p) => p.id).filter((v) => typeof v === "number"));
+      const taken = new Set<number>();
+      const pairs = draft.players.map((raw) => {
+        let server = typeof raw.id === "number" ? serverById.get(raw.id) : undefined;
+        // A new player whose save did reach the server before the page closed: same person, not a second one.
+        if (!server && typeof raw.id !== "number" && text(raw.firstName) + text(raw.lastName))
+          server = payload.players.find((p) => p.id !== undefined && !draftIds.has(p.id) && !taken.has(p.id) && sameFields(p, raw, ["firstName", "lastName", "birthdate"]));
+        if (server?.id !== undefined) taken.add(server.id);
+        return { raw, server };
+      });
+      const unchanged =
+        sameFields(payload.team, draft.team, TEAM_KEYS) &&
+        pairs.length === payload.players.length &&
+        pairs.every(({ raw, server }) => server && sameFields(server, raw, PLAYER_CONTENT_KEYS));
+      if (!editable || unchanged) {
+        drafts.clear(draftKey(id));
+        return;
+      }
+      setTeam({ ...payload.team, ...(draft.team as Partial<Team>) });
+      // Keep what only the server knows (uploaded files), take the rest from the unsaved copy.
+      setPlayers(pairs.map(({ raw, server }) => ({ ...emptyPlayer(), ...(server || {}), ...(raw as Partial<Player>), id: server?.id, key: server ? `p${server.id}` : raw.key }) as Player));
+      versionRef.current += 1;
+      setDirty(true);
+      if ((payload.team.rev || 0) !== draft.rev) {
+        // The team also changed somewhere else meanwhile: let the person choose which copy stays.
+        setConflict(true);
+        setSaveState("error");
+      } else {
+        toast("Recuperamos los cambios que no se habían guardado", "info");
+      }
+    },
+    [id],
+  );
+
+  const load = useCallback(async () => {
+    const payload = await api.get<TeamPayload>(`/api/teams/${id}`);
+    applyPayload(payload);
+    return payload;
+  }, [id, applyPayload]);
+
   useEffect(() => {
     let alive = true;
     api
       .get<TeamPayload>(`/api/teams/${id}`)
-      .then((payload) => alive && applyPayload(payload))
+      .then((payload) => {
+        if (!alive) return;
+        applyPayload(payload);
+        restoreDraft(payload);
+      })
       .catch((e: ApiError) => alive && setLoadError(e.message));
     return () => {
       alive = false;
     };
-  }, [id, applyPayload]);
+  }, [id, applyPayload, restoreDraft]);
 
   const locked = team?.state === "submitted" || team?.state === "approved";
+
+  // A document finished uploading (maybe one resumed from an earlier visit): show it.
+  useUploadDone((done) => {
+    if (done.owner === "team" && done.id === id) {
+      const key = done.field.replace(/^x_/, "").replace(/_([a-z])/g, (_, c: string) => c.toUpperCase()) + "Name";
+      setTeam((t) => (t ? { ...t, [key]: done.name } : t));
+      toast(`${done.label}: subido`);
+    } else if (done.owner === "player" && playersRef.current.some((p) => p.id === done.id)) {
+      const key = done.field === "x_photo" ? "photoName" : "birthCertName";
+      setPlayers((list) => list.map((p) => (p.id === done.id ? { ...p, [key]: done.name } : p)));
+      toast(`${done.label}: subido`);
+    }
+  });
 
   const save = useCallback(async (): Promise<Map<string, number | undefined> | undefined> => {
     if (savingRef.current) await savingRef.current.catch(() => undefined);
@@ -181,7 +278,12 @@ export function TeamEditor({ id }: { id: number }) {
       const res = await api.put<TeamPayload>(`/api/teams/${id}`, {
         team: pick(snapTeam, TEAM_KEYS),
         players: snapPlayers.map((p) => pick(p, PLAYER_KEYS)),
+        rev: revRef.current,
+        force: forceRef.current || undefined,
       });
+      forceRef.current = false;
+      failuresRef.current = 0;
+      revRef.current = res.team.rev || 0;
       const keyToId = new Map(snapPlayers.map((p, i) => [p.key, res.players[i]?.id]));
       const serverById = new Map(res.players.map((p) => [p.id, p]));
       setPlayers((cur) =>
@@ -209,7 +311,11 @@ export function TeamEditor({ id }: { id: number }) {
           : cur,
       );
       setOtherTeams(res.otherTeams);
-      if (versionRef.current === version) setDirty(false);
+      if (versionRef.current === version) {
+        setDirty(false);
+        drafts.clear(draftKey(id));
+      }
+      setConflict(false);
       setSaveState("saved");
       return keyToId;
     })();
@@ -217,27 +323,64 @@ export function TeamEditor({ id }: { id: number }) {
     try {
       return await run;
     } catch (e) {
-      setSaveState("error");
-      toast((e as Error).message, "error");
+      const error = e as ApiError;
+      if (error.status === 409 && error.extra?.code === "conflict") {
+        // Someone else (another encargado, another device) saved this team first.
+        setConflict(true);
+        setSaveState("error");
+      } else if (error.transient) {
+        // Bad signal: the edits stay on this device and we keep trying by ourselves.
+        failuresRef.current += 1;
+        setSaveState("offline");
+        window.setTimeout(() => setRetryTick((n) => n + 1), RETRY_MS[Math.min(failuresRef.current - 1, RETRY_MS.length - 1)]);
+      } else {
+        setSaveState("error");
+        toast(error.message, "error");
+      }
       throw e;
     } finally {
       if (savingRef.current === run) savingRef.current = null;
     }
   }, [id]);
 
-  // Autosave a few seconds after the last edit.
+  // Autosave shortly after the last edit, and again by itself after a failed attempt.
   useEffect(() => {
-    if (!dirty || locked) return;
-    const timer = window.setTimeout(() => void save().catch(() => undefined), 2500);
+    if (!dirty || locked || conflict) return;
+    const timer = window.setTimeout(() => void save().catch(() => undefined), failuresRef.current ? 400 : 1800);
     return () => window.clearTimeout(timer);
-  }, [dirty, team, players, locked, save]);
+  }, [dirty, team, players, locked, conflict, retryTick, save]);
 
+  // Every edit is also written to this device right away: nothing typed is ever lost
+  // to a refresh, a closed tab, a dead battery or a lost signal.
   useEffect(() => {
-    if (!dirty) return;
-    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [dirty]);
+    if (!dirty || !team) return;
+    const timer = window.setTimeout(() => {
+      const draft: LocalDraft = {
+        at: Date.now(),
+        rev: revRef.current,
+        team: pick(team, TEAM_KEYS),
+        players: players.map((p) => ({ ...pick(p, PLAYER_KEYS), key: p.key })),
+      };
+      drafts.save(draftKey(id), draft);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [dirty, team, players, id]);
+
+  // Leaving the page or switching apps on the phone: send what is pending right now.
+  useEffect(() => {
+    const flush = () => {
+      if (document.visibilityState === "hidden" && dirtyRef.current && !savingRef.current) void save().catch(() => undefined);
+    };
+    const online = () => dirtyRef.current && setRetryTick((n) => n + 1);
+    document.addEventListener("visibilitychange", flush);
+    window.addEventListener("pagehide", flush);
+    window.addEventListener("online", online);
+    return () => {
+      document.removeEventListener("visibilitychange", flush);
+      window.removeEventListener("pagehide", flush);
+      window.removeEventListener("online", online);
+    };
+  }, [save]);
 
   const touch = () => {
     versionRef.current += 1;
@@ -348,8 +491,7 @@ export function TeamEditor({ id }: { id: number }) {
       if (dirtyRef.current) await save();
       await api.post(`/api/teams/${id}/submit`, { certify, certifyName });
       toast("¡Equipo enviado a la ACB!");
-      const payload = await api.get<TeamPayload>(`/api/teams/${id}`);
-      applyPayload(payload);
+      await load();
       void refresh();
     } catch (e) {
       const error = e as ApiError;
@@ -360,14 +502,32 @@ export function TeamEditor({ id }: { id: number }) {
   };
 
   const reopen = async () => {
-    if (!window.confirm("¿Retirar el envío para hacer cambios? Deberá enviarlo de nuevo.")) return;
     try {
       await api.post(`/api/teams/${id}/reopen`);
-      const payload = await api.get<TeamPayload>(`/api/teams/${id}`);
-      applyPayload(payload);
+      await load();
       void refresh();
+      toast("Ya puede editar. Al terminar, envíelo de nuevo.", "info");
     } catch (e) {
       toast((e as Error).message, "error");
+    }
+  };
+
+  /** Two devices edited this team: take the newest copy, or keep this one. */
+  const resolveConflict = async (keepMine: boolean) => {
+    try {
+      if (keepMine) {
+        forceRef.current = true;
+        setConflict(false);
+        await save();
+      } else {
+        drafts.clear(draftKey(id));
+        await load();
+        setDirty(false);
+        setConflict(false);
+        setSaveState("saved");
+      }
+    } catch {
+      /* save() already reported it */
     }
   };
 
@@ -375,6 +535,7 @@ export function TeamEditor({ id }: { id: number }) {
     if (!window.confirm("¿Eliminar este equipo y todos sus jugadores? Esta acción no se puede deshacer.")) return;
     try {
       await api.del(`/api/teams/${id}`);
+      drafts.clear(draftKey(id));
       await refresh();
       navigate("/portal");
       toast("Equipo eliminado");
@@ -393,13 +554,17 @@ export function TeamEditor({ id }: { id: number }) {
       <span className="save-state">
         <Loader2 className="spin" /> Guardando…
       </span>
+    ) : saveState === "offline" && dirty ? (
+      <span className="save-state save-state--dirty" title="Sus cambios están guardados en este dispositivo y se enviarán solos">
+        <CloudUpload /> Guardado aquí · esperando conexión
+      </span>
     ) : saveState === "error" ? (
       <span className="save-state save-state--error">
-        <CloudOff /> Error al guardar
+        <CloudOff /> No se pudo guardar
       </span>
     ) : dirty ? (
       <span className="save-state save-state--dirty">
-        <PenLine /> Cambios sin guardar
+        <PenLine /> Guardando cambios…
       </span>
     ) : (
       <span className="save-state save-state--ok">
@@ -582,25 +747,14 @@ export function TeamEditor({ id }: { id: number }) {
         </div>
       </div>
       <div className="uniform-layout">
-        <div style={{ display: "grid", gap: 20 }}>
-          <div className={`field ${err("shirtColor") ? "has-error" : ""}`}>
-            <span className="field__label">
-              Color de camiseta<span className="req">*</span>
-            </span>
-            <ColorPicker value={team.shirtColor} onChange={(v) => setT("shirtColor", v)} disabled={locked} />
-          </div>
-          <div className="field">
-            <span className="field__label">
-              Color de letras y números<span className="req">*</span>
-            </span>
-            <ColorPicker value={team.numberColor} onChange={(v) => setT("numberColor", v)} disabled={locked} />
-          </div>
-          <div className="field">
-            <span className="field__label">
-              Color de pantalón<span className="req">*</span>
-            </span>
-            <ColorPicker value={team.pantsColor} onChange={(v) => setT("pantsColor", v)} disabled={locked} />
-          </div>
+        <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 20 }}>
+          <ColorChooser
+            value={{ shirtColor: team.shirtColor, numberColor: team.numberColor, pantsColor: team.pantsColor }}
+            onChange={(slot, color) => setT(slot, color)}
+            disabled={locked}
+            required
+            error={err("shirtColor") || err("numberColor") || err("pantsColor") || undefined}
+          />
           <div>
             <div className="h3" style={{ marginBottom: 10 }}>
               Resumen de tallas
@@ -821,6 +975,7 @@ export function TeamEditor({ id }: { id: number }) {
                       disabled={locked}
                       preview
                       capture
+                      maxSide={1000}
                       ensureSaved={() => ensurePlayerSaved(p.key)}
                       onChange={(name) => setPlayers((list) => list.map((x) => (x.key === p.key ? { ...x, photoName: name } : x)))}
                     />
@@ -852,7 +1007,7 @@ export function TeamEditor({ id }: { id: number }) {
             <div className="h3">Revisión</div>
             <p>
               {team.state === "approved"
-                ? "Equipo aprobado por la ACB."
+                ? "Equipo confirmado por la ACB."
                 : team.state === "submitted"
                   ? "Equipo enviado a la ACB."
                   : validation.errors.length
@@ -1028,15 +1183,32 @@ export function TeamEditor({ id }: { id: number }) {
             )}
           </div>
 
+          {conflict && (
+            <div className="state-banner state-banner--changes" role="alert">
+              <AlertTriangle />
+              <div style={{ flex: 1 }}>
+                <b>Este equipo se actualizó desde otro dispositivo</b>
+                <span className="small">Otro encargado guardó cambios mientras usted editaba. Sus cambios siguen aquí: escoja con cuál versión quedarse.</span>
+              </div>
+              <div className="state-banner__actions">
+                <button className="btn btn--ghost btn--sm" type="button" onClick={() => void resolveConflict(false)}>
+                  Cargar la más reciente
+                </button>
+                <button className="btn btn--blue btn--sm" type="button" onClick={() => void resolveConflict(true)}>
+                  Guardar la mía
+                </button>
+              </div>
+            </div>
+          )}
           {team.state === "submitted" && (
             <div className="state-banner state-banner--submitted">
               <Send />
               <div style={{ flex: 1 }}>
                 <b>Enviado a la ACB</b>
-                <span className="small">La ACB está revisando el equipo. Para editar, retire el envío.</span>
+                <span className="small">Listo. Imprima los documentos en «Revisión y envío». ¿Necesita cambiar algo? Puede editarlo cuando quiera.</span>
               </div>
               <button className="btn btn--ghost btn--sm" type="button" onClick={reopen}>
-                <Undo2 /> Retirar envío
+                <Pencil /> Editar equipo
               </button>
             </div>
           )}
@@ -1044,7 +1216,7 @@ export function TeamEditor({ id }: { id: number }) {
             <div className="state-banner state-banner--approved">
               <CheckCircle2 />
               <div>
-                <b>Aprobado por la ACB</b>
+                <b>Confirmado por la ACB</b>
                 <span className="small">Para cualquier cambio, comuníquese con la ACB.</span>
               </div>
             </div>
@@ -1084,8 +1256,16 @@ export function TeamEditor({ id }: { id: number }) {
                 })}
               </div>
               {content[tab]}
-              <div style={{ display: "flex", justifyContent: "space-between", marginTop: 18, gap: 10 }}>
-                <button type="button" className="btn btn--ghost" disabled={tabIndex === 0} onClick={() => setTab(TABS[Math.max(0, tabIndex - 1)].id)}>
+              <div className="editor__nav">
+                <button
+                  type="button"
+                  className="btn btn--ghost"
+                  disabled={tabIndex === 0}
+                  onClick={() => {
+                    setTab(TABS[Math.max(0, tabIndex - 1)].id);
+                    window.scrollTo({ top: 0, behavior: "smooth" });
+                  }}
+                >
                   Anterior
                 </button>
                 {tabIndex < TABS.length - 1 && (
@@ -1099,7 +1279,8 @@ export function TeamEditor({ id }: { id: number }) {
                       window.scrollTo({ top: 0, behavior: "smooth" });
                     }}
                   >
-                    Siguiente: {TABS[tabIndex + 1].label}
+                    <span className="editor__nav-long">Siguiente: </span>
+                    {TABS[tabIndex + 1].label}
                   </button>
                 )}
               </div>
@@ -1109,7 +1290,7 @@ export function TeamEditor({ id }: { id: number }) {
               <div className="side-card">
                 <h4>Progreso</h4>
                 <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 800, marginBottom: 6 }}>
-                  <span>{team.state === "approved" ? "Aprobado" : team.state === "submitted" ? "Enviado" : percent === 100 ? "Listo para enviar" : "En progreso"}</span>
+                  <span>{team.state === "approved" ? "Confirmado" : team.state === "submitted" ? "Enviado" : percent === 100 ? "Listo para enviar" : "En progreso"}</span>
                   <span>{percent}%</span>
                 </div>
                 <Progress value={percent} />

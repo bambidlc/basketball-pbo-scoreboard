@@ -1,4 +1,7 @@
-import { UNIFORM_COLORS } from "../../shared/tournament.js";
+import { useState } from "react";
+import { Check, Palette } from "lucide-react";
+import { UNIFORM_COLOR_GROUPS, UNIFORM_COLORS } from "../../shared/tournament.js";
+import { Modal } from "./ui";
 
 /** Stored as "Nombre (#HEX)". */
 export function colorValue(name: string, hex: string) {
@@ -20,38 +23,119 @@ function contrast(hex: string) {
   return (r * 299 + g * 587 + b * 114) / 1000 > 160 ? "#0b1640" : "#ffffff";
 }
 
-export function ColorPicker({ value, onChange, disabled }: { value: string; onChange: (v: string) => void; disabled?: boolean }) {
-  const current = colorHex(value, "");
+export type ColorSlot = "shirtColor" | "numberColor" | "pantsColor";
+const SLOTS: { key: ColorSlot; label: string; short: string }[] = [
+  { key: "shirtColor", label: "Color de camiseta", short: "Camiseta" },
+  { key: "numberColor", label: "Color de letras y números", short: "Letras y números" },
+  { key: "pantsColor", label: "Color de pantalón", short: "Pantalón" },
+];
+
+/**
+ * The three uniform colors, chosen from the official color chart: tap what you
+ * are choosing (camiseta, letras, pantalón), then tap its color. The same
+ * chooser is used for the club's colors and for each team's uniform.
+ */
+export function ColorChooser({
+  value,
+  onChange,
+  disabled,
+  required,
+  error,
+}: {
+  value: Partial<Record<ColorSlot, string>>;
+  onChange: (slot: ColorSlot, color: string) => void;
+  disabled?: boolean;
+  required?: boolean;
+  error?: string;
+}) {
+  const [active, setActive] = useState<ColorSlot>(() => SLOTS.find((s) => !value[s.key])?.key || "shirtColor");
+  const [chart, setChart] = useState(false);
+  const current = colorHex(value[active] || "", "").toUpperCase();
+  const slot = SLOTS.find((s) => s.key === active)!;
+
+  const choose = (color: { name: string; hex: string }) => {
+    onChange(active, colorValue(color.name, color.hex));
+    // Straight on to the next color still missing: three taps and it is done.
+    const next = SLOTS.find((s) => s.key !== active && !value[s.key]);
+    if (next) setActive(next.key);
+  };
+
   return (
-    <div>
-      <div className="swatches" role="group">
-        {UNIFORM_COLORS.map((c) => (
-          <button
-            key={c.hex}
-            type="button"
-            className="swatch"
-            disabled={disabled}
-            title={c.name}
-            aria-label={c.name}
-            aria-pressed={current.toUpperCase() === c.hex.toUpperCase()}
-            style={{ background: c.hex }}
-            onClick={() => onChange(colorValue(c.name, c.hex))}
-          />
+    <div className={`colors${error ? " has-error" : ""}`}>
+      <div className="colors__slots" role="tablist" aria-label="Colores del uniforme">
+        {SLOTS.map((s) => {
+          const hex = colorHex(value[s.key] || "", "");
+          return (
+            <button key={s.key} type="button" role="tab" aria-selected={s.key === active} className={`colors__slot${s.key === active ? " is-active" : ""}`} onClick={() => setActive(s.key)}>
+              <span className={`colors__chip${hex ? "" : " is-empty"}`} style={hex ? { background: hex } : undefined} />
+              <span className="colors__slot-text">
+                <small>
+                  {s.short}
+                  {required && <span className="req">*</span>}
+                </small>
+                <b>{value[s.key] ? colorName(value[s.key]!) : "Escoger"}</b>
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="colors__bar">
+        <span>
+          Escoja el <b>{slot.label.toLowerCase()}</b>
+        </span>
+        <button type="button" className="colors__chart-btn" onClick={() => setChart(true)}>
+          <Palette /> Ver carta de colores
+        </button>
+      </div>
+
+      <div className="palette">
+        {UNIFORM_COLOR_GROUPS.map((group) => (
+          <div className="palette__group" key={group.group}>
+            <div className="palette__title">{group.group}</div>
+            <div className="palette__grid">
+              {group.colors.map((c) => {
+                const on = current === c.hex.toUpperCase();
+                return (
+                  <button key={c.name} type="button" className={`palette__item${on ? " is-on" : ""}`} aria-pressed={on} disabled={disabled} onClick={() => choose(c)}>
+                    <span className="palette__swatch" style={{ background: c.hex, color: contrast(c.hex) }}>
+                      {on && <Check />}
+                    </span>
+                    <span className="palette__name">{c.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         ))}
-        <label className="swatch" title="Otro color" style={{ background: "conic-gradient(red, yellow, lime, cyan, blue, magenta, red)", display: "grid", placeItems: "center" }}>
-          <input
-            type="color"
-            disabled={disabled}
-            value={current || "#1d4ed8"}
-            onChange={(e) => onChange(colorValue("Personalizado", e.target.value))}
-            style={{ opacity: 0, width: "100%", height: "100%", cursor: "pointer" }}
-            aria-label="Otro color"
-          />
-        </label>
       </div>
-      <div className="field__hint" style={{ marginTop: 6 }}>
-        {value ? `Seleccionado: ${colorName(value)} ${colorHex(value)}` : "Seleccione un color"}
-      </div>
+      {error && <div className="field__error">{error}</div>}
+
+      {chart && (
+        <Modal title="Carta de colores" onClose={() => setChart(false)}>
+          <p className="muted small" style={{ marginTop: 0 }}>
+            {disabled ? "Estos son los colores disponibles." : `Toque un color para usarlo como ${slot.label.toLowerCase()}.`}
+          </p>
+          <div className="chart">
+            {UNIFORM_COLORS.map((c) => (
+              <button
+                key={c.name}
+                type="button"
+                className={`chart__tile${current === c.hex.toUpperCase() ? " is-on" : ""}`}
+                style={{ background: c.hex, color: contrast(c.hex) }}
+                disabled={disabled}
+                onClick={() => {
+                  choose(c);
+                  setChart(false);
+                }}
+              >
+                {current === c.hex.toUpperCase() && <Check />}
+                <span>{c.name}</span>
+              </button>
+            ))}
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }

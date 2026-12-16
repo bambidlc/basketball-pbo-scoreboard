@@ -1,6 +1,6 @@
-import { useState } from "react";
-import { AlertTriangle, ArrowRight, BadgeCheck, CircleAlert, CircleDot, Plus, ShieldCheck, UserRound, Users } from "lucide-react";
-import { api } from "../api";
+import { useEffect, useState } from "react";
+import { AlertTriangle, ArrowRight, BadgeCheck, Check as CheckIcon, CircleAlert, CircleDot, PartyPopper, Plus, UserRound, Users, X } from "lucide-react";
+import { api, newKey } from "../api";
 import { Footer } from "../components/Brand";
 import { Alert, Modal, Progress, Seg, StateBadge, TextField, toast } from "../components/ui";
 import { usePortal } from "../portal";
@@ -26,13 +26,15 @@ export function NewTeamModal({ onClose }: { onClose: () => void }) {
   const [division, setDivision] = useState("");
   const [teamName, setTeamName] = useState("");
   const [busy, setBusy] = useState(false);
+  // One key per open dialog: a double tap or a retry on a bad signal never creates the team twice.
+  const [key] = useState(newKey);
 
   const create = async () => {
     if (!category) return toast("Seleccione la categoría", "error");
     setBusy(true);
     try {
       // Programa (Regular/Alternativo) and rama are set by the ACB, not by the club.
-      const { id } = await api.post<{ id: number }>("/api/teams", { category, division, teamName });
+      const { id } = await api.post<{ id: number }>("/api/teams", { category, division, teamName }, { key });
       navigate(`/portal/equipo/${id}`);
     } catch (e) {
       toast((e as Error).message, "error");
@@ -136,6 +138,48 @@ export function Dashboard() {
   const sent = teams.filter((t) => t.state === "submitted" || t.state === "approved").length;
   const missing = clubValidation.errors;
   const recommended = clubValidation.warnings;
+  const managers = (club.managers || []).filter((m) => m.email);
+
+  // Arriving from "Crear mi club": say it worked, once.
+  const [welcome, setWelcome] = useState(() => new URLSearchParams(window.location.search).has("bienvenida"));
+  useEffect(() => {
+    if (welcome) window.history.replaceState(null, "", "/portal");
+  }, [welcome]);
+
+  const firstOpen = teams.find((t) => t.state === "draft" || t.state === "changes");
+  const steps = [
+    { done: true, title: "Club creado", text: "Ya puede entrar cuando quiera con su email." },
+    {
+      done: teams.length > 0,
+      title: "Agregue su primer equipo",
+      text: "Escoja la categoría; el resto lo completa a su ritmo.",
+      action: () => setAdding(true),
+      label: "Agregar equipo",
+    },
+    {
+      done: players > 0,
+      title: "Registre los jugadores",
+      text: "Nombre, fecha de nacimiento, foto y certificado.",
+      action: firstOpen ? () => navigate(`/portal/equipo/${firstOpen.id}`) : undefined,
+      label: "Abrir equipo",
+    },
+    {
+      done: missing.length === 0,
+      title: "Complete el perfil del club",
+      text: "Presidente, póliza de seguro y cancha sede.",
+      action: () => navigate("/portal/club"),
+      label: "Completar perfil",
+    },
+    {
+      done: teams.length > 0 && sent === teams.length,
+      title: "Envíe cada equipo a la ACB",
+      text: "Cuando esté completo. Puede editarlo después.",
+      action: firstOpen ? () => navigate(`/portal/equipo/${firstOpen.id}`) : undefined,
+      label: "Revisar y enviar",
+    },
+  ];
+  const doneCount = steps.filter((s) => s.done).length;
+  const current = steps.findIndex((s) => !s.done);
 
   return (
     <>
@@ -151,11 +195,15 @@ export function Dashboard() {
               </p>
               <h1>{club.name}</h1>
               <p>
-                {club.municipality} · {club.email}
+                {[club.municipality, me.me || club.email].filter(Boolean).join(" · ")}
               </p>
               <span className={`welcome__review${club.review === "verified" ? " is-verified" : ""}`}>
-                {club.review === "verified" ? <BadgeCheck /> : <ShieldCheck />}
-                {club.review === "verified" ? "Club verificado por la ACB" : "En revisión de la ACB · puede seguir trabajando"}
+                {club.review === "verified" ? <BadgeCheck /> : <Users />}
+                {club.review === "verified"
+                  ? "Club verificado por la ACB"
+                  : managers.length > 1
+                    ? `${managers.length} encargados con acceso`
+                    : "Inscripción abierta · todo se guarda solo"}
               </span>
             </div>
             {next && (
@@ -169,6 +217,51 @@ export function Dashboard() {
               </div>
             )}
           </div>
+
+          {welcome && (
+            <div className="hello" role="status">
+              <PartyPopper />
+              <div>
+                <b>¡Listo! Su club ya está en el portal.</b>
+                <span>
+                  No hay que esperar aprobación: agregue su primer equipo ahora o vuelva cuando quiera con su email. Todo lo que escriba se guarda solo.
+                </span>
+              </div>
+              <button type="button" className="icon-btn" onClick={() => setWelcome(false)} aria-label="Cerrar">
+                <X />
+              </button>
+            </div>
+          )}
+
+          {current >= 0 && (
+            <section className="onboard" aria-label="Pasos de la inscripción">
+              <div className="onboard__head">
+                <div>
+                  <div className="h3">Su inscripción, paso a paso</div>
+                  <p className="muted small">
+                    {doneCount} de {steps.length} completados · puede hacerlos en cualquier orden y en varios días
+                  </p>
+                </div>
+                <Progress value={(doneCount / steps.length) * 100} />
+              </div>
+              <ol className="onboard__list">
+                {steps.map((s, i) => (
+                  <li key={s.title} className={s.done ? "is-done" : i === current ? "is-current" : ""}>
+                    <span className="onboard__dot">{s.done ? <CheckIcon /> : i + 1}</span>
+                    <div className="onboard__text">
+                      <b>{s.title}</b>
+                      <span>{s.text}</span>
+                    </div>
+                    {!s.done && s.action && (
+                      <button type="button" className={`btn btn--sm ${i === current ? "btn--primary" : "btn--ghost"}`} onClick={s.action}>
+                        {s.label} <ArrowRight />
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ol>
+            </section>
+          )}
 
           <div className="stats">
             <div className="stat stat--accent">
@@ -194,7 +287,7 @@ export function Dashboard() {
             </div>
           </div>
 
-          {(missing.length > 0 || recommended.length > 0) && (
+          {teams.length > 0 && (missing.length > 0 || recommended.length > 0) && (
             <div className={`club-card${missing.length ? " club-card--warn" : ""}`}>
               <div>
                 <div className="h3">

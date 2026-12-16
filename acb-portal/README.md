@@ -24,6 +24,28 @@ set of tournament rules (`shared/tournament.js`, `shared/validation.js`):
 It is separate from the scoreboard app in the repository root and never touches the
 scoreboard's `x_club` / `x_team` / `x_player` models.
 
+## How registration works (no approval step)
+
+- **Create or activate a club in a minute**: name, town and one *encargado* with an email. The club is
+  active at once and the person lands in its portal. The rest of the profile (president, insurance,
+  court, colors) is a checklist they complete at their own pace.
+- **Duplicate guard** (`shared/clubMatch.js`, used by both the UI and `POST /api/register`): a name that
+  looks like an existing club asks "¿Acaso este es su club?"; the person can still create it
+  (`confirmNew`). An identical name or an email that already opens another club is refused with a way in.
+- **Several encargados per club** (`x_managers` JSON + `x_access_emails`): every one with an email opens
+  the same portal. Removing one revokes their session immediately.
+- **Sign-in is the email alone** while `LOGIN_CODE_REQUIRED` is unset. The one-time-code flow is still in
+  the code for when the mail server is confirmed; set `LOGIN_CODE_REQUIRED=1` to turn it on.
+- **Nothing is lost**: forms autosave, keep a copy on the device (localStorage) until the server has
+  it, retry by themselves on a bad connection and resume after a refresh. Team saves carry a revision
+  (`x_rev`) so two devices never overwrite each other silently. POSTs carry an idempotency key, so a
+  retry never creates a second club or team.
+- **Documents** go through an upload queue (`src/uploads.ts`): photos are shrunk on the device, the
+  file is kept in IndexedDB until the server confirms it, with progress and automatic retries.
+- **Uniform colors** come from the official color chart (`UNIFORM_COLOR_GROUPS` in
+  `shared/tournament.js`, the same chart as the PBO club form). The club picks its three colors once
+  and new teams start with them.
+
 ## Local development
 
 ```bash

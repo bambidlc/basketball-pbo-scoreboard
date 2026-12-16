@@ -125,6 +125,12 @@ for (const plan of MODELS) {
   }
 }
 
+if (process.argv.includes("--fields-only")) {
+  // Adds new fields without touching access rights, views or menus (keeps any change made to them in Odoo).
+  log(`fields ready. created ${created.length} item(s)${created.length ? `: ${created.join(", ")}` : ""}`);
+  process.exit(0);
+}
+
 const groupRef = await findOne("ir.model.data", [["module", "=", "base"], ["name", "=", "group_user"]], ["res_id"]);
 for (const plan of MODELS) {
   await ensureAccess(plan, modelIds[plan.model], groupRef.res_id);
@@ -186,6 +192,9 @@ await ensureView("x_acb_club.form.acb", "x_acb_club", "form", `
         <field name="x_address"/>
         <field name="x_zip"/>
         <field name="x_founded"/>
+        <field name="x_shirt_color"/>
+        <field name="x_number_color"/>
+        <field name="x_pants_color"/>
       </group>
       <group string="Presidente">
         <field name="x_president_name"/>
@@ -210,6 +219,8 @@ await ensureView("x_acb_club.form.acb", "x_acb_club", "form", `
         </field>
       </page>
       <page string="Contacto y redes" name="contact">
+        <separator string="Encargados del club (cada email entra al portal)"/>
+        <field name="x_managers_text" readonly="1"/>
         <group>
           <group string="Contacto principal">
             <field name="x_contact_name"/>

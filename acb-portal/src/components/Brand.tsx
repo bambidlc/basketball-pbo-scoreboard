@@ -4,6 +4,7 @@ import { heroCenterHtml } from "../../shared/hero.js";
 import { flyerHtml } from "../../shared/flyer.js";
 import { Link, navigate, useLocation } from "../router";
 import { api } from "../api";
+import { clearPortalCache } from "../portal";
 
 export type PillItem = { label: string; to: string; orange?: boolean };
 
@@ -61,6 +62,7 @@ export function TopBar({ clubName, children }: { clubName?: string; children?: R
   const { path } = useLocation();
   const logout = async () => {
     await api.post("/api/logout").catch(() => undefined);
+    clearPortalCache();
     navigate("/mi-club");
   };
   return (
