@@ -11,7 +11,8 @@
 // Environment:
 //   ODOO_URL, ODOO_API_KEY, ODOO_DB     Odoo connection (required)
 //   SESSION_SECRET                      optional; derived from ODOO_API_KEY when unset
-//   MAIL_FROM                           default "ACB Inscripciones <info@pbopr.com>"
+//   MAIL_FROM                           default "ACB Inscripciones <info@acbpr.com>"
+//   ACB_MAIL_SERVER_ID, ACB_ALIAS_DOMAIN_ID   Odoo records for ACB outgoing mail
 //   ACB_NOTIFY_EMAIL                    optional; gets new club requests and a copy of every team submission
 //   PUBLIC_URL                          optional; absolute URL used in emails
 //   LOGIN_CODE_REQUIRED=1               require the emailed 6-digit code to sign in. Off for now (the codes were
@@ -28,6 +29,7 @@ import { gzip } from "node:zlib";
 import { promisify } from "node:util";
 
 import { createOdoo, readDotEnv } from "./lib/odoo.mjs";
+import { portalMailValues } from "./lib/mail.mjs";
 import { CLUB, FILE_FIELDS, PLAYER, TEAM, apiKey, portalFields } from "./shared/schema.js";
 import {
   COURT_DAYS,
@@ -50,7 +52,6 @@ const env = { ...(await readDotEnv(join(ROOT, ".env"))), ...process.env };
 const PORT = Number(env.PORT) || 10000;
 const DEV_CODES = env.DEV_LOGIN_CODES === "1";
 const REQUIRE_CODE = env.LOGIN_CODE_REQUIRED === "1";
-const MAIL_FROM = env.MAIL_FROM || "ACB Inscripciones <info@pbopr.com>";
 const NOTIFY_EMAIL = (env.ACB_NOTIFY_EMAIL || "").trim();
 const SECRET = env.SESSION_SECRET || createHmac("sha256", String(env.ODOO_API_KEY || "")).update("acb-portal-session-v1").digest("hex");
 // Long, rolling sessions: a club that keeps using the portal never gets signed out mid-season.
@@ -340,13 +341,7 @@ async function sendMail({ to, subject, html, text }) {
     return;
   }
   try {
-    const id = await odoo.create("mail.mail", {
-      email_from: MAIL_FROM,
-      email_to: to,
-      subject,
-      body_html: html,
-      auto_delete: true,
-    });
+    const id = await odoo.create("mail.mail", portalMailValues(env, { to, subject, html }));
     await odoo.call("mail.mail", "send", { ids: [id] }).catch((error) => {
       console.warn("[mail] queued for Odoo cron:", error.message);
     });

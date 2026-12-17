@@ -78,11 +78,15 @@ Environment variables (set them in the Render dashboard):
 | `SESSION_SECRET` | long random string (recommended) |
 | `PUBLIC_URL` | the portal's public URL, used in emails |
 | `ACB_NOTIFY_EMAIL` | optional: gets every new club request and a copy of every team submission |
-| `MAIL_FROM` | optional, default `ACB Inscripciones <info@pbopr.com>` |
+| `MAIL_FROM` | optional, default `ACB Inscripciones <info@acbpr.com>`. Also used for replies |
+| `ACB_MAIL_SERVER_ID` | required for sending, the numeric Odoo outgoing server ID for `info@acbpr.com` |
+| `ACB_ALIAS_DOMAIN_ID` | required for sending, the numeric Odoo alias domain ID for `acbpr.com` |
 | `LOGIN_CODE_REQUIRED` | `1` to require the emailed 6-digit code at sign-in. Unset for now (the codes were not arriving): the club's access email alone opens its portal |
 
 Never set `DEV_LOGIN_CODES` in production. Emails (login codes, submission receipts) are
-sent through Odoo's outgoing mail server.
+sent through the ACB Microsoft 365 server in Odoo. Keep incoming mail in Outlook.
+The portal sets its own reply address and alias domain because the shared company's
+defaults belong to PBO. Local development with `DEV_LOGIN_CODES=1` skips delivery.
 
 ## Build / update the Odoo website
 
