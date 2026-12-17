@@ -46,6 +46,7 @@ async function ensureField(plan, modelId, field) {
     ttype: field.type,
     state: "manual",
   };
+  if (field.copied === false) values.copied = false;
   if (field.relation) values.relation = field.relation;
   if (field.relationField) values.relation_field = field.relationField;
   if (field.onDelete) values.on_delete = field.onDelete;

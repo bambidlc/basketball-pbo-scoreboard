@@ -198,7 +198,6 @@ export function ClubRequestForm({
   };
 
   const managers = parseManagers(club.managers) as Manager[];
-  const withAccess = managers.filter((m) => m.email);
 
   return (
     <div className="wizard">
@@ -363,9 +362,7 @@ export function ClubRequestForm({
               </div>
               <p className="wizard__note">
                 <KeyRound />
-                {loginCode
-                  ? `Para entrar enviaremos un código de un solo uso a ${withAccess.length > 1 ? "esos emails" : "ese email"}. No hay contraseñas.`
-                  : `Para volver a entrar solo necesita ${withAccess.length > 1 ? "uno de esos emails" : "ese email"}. No hay contraseñas que recordar.`}
+                {loginCode ? "Enviaremos un código al encargado principal. Después, cada encargado podrá entrar con un código que recibirá en su propio email." : "Use el email de su encargado para entrar."}
               </p>
               {/* Spam trap. display:none keeps browser autofill away from it. */}
               <div hidden aria-hidden="true">

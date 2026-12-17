@@ -10,17 +10,14 @@ import type { MePayload } from "./types";
 type PortalCtx = { me: MePayload; refresh: () => Promise<MePayload | undefined>; setMe: (me: MePayload) => void };
 const Ctx = createContext<PortalCtx | null>(null);
 
-// The last copy of the club's data is kept on this device, so the portal paints
-// at once after a refresh (and on a bad connection) and then updates itself.
+// Confirm the signed session before rendering any club data.
 const CACHE_KEY = "acb-me";
-let cached: MePayload | undefined;
 
 export function PortalLayout({ children }: { children: ReactNode }) {
-  const [me, setMeState] = useState<MePayload | undefined>(() => cached || drafts.load<MePayload>(CACHE_KEY) || undefined);
+  const [me, setMeState] = useState<MePayload | undefined>();
   const [error, setError] = useState("");
   const setMe = useCallback((value: MePayload) => {
-    cached = value;
-    drafts.save(CACHE_KEY, value);
+    drafts.clear(CACHE_KEY);
     setMeState(value);
   }, []);
   const refresh = useCallback(async () => {
@@ -69,6 +66,5 @@ export function usePortal() {
 }
 
 export function clearPortalCache() {
-  cached = undefined;
   drafts.clear(CACHE_KEY);
 }

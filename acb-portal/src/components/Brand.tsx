@@ -124,7 +124,7 @@ export function Footer() {
               <b style={{ color: "#fff" }}>Prof. Roberto "Bobby" Ramírez</b> · Director Ejecutivo
               <br />
               <Phone size={13} /> <a href="tel:+17876324848">787-632-4848</a> · <Mail size={13} />{" "}
-              <a href="mailto:bobbyramirez48@yahoo.com">bobbyramirez48@yahoo.com</a>
+              <a href="mailto:info@acbpr.com">info@acbpr.com</a>
             </p>
           </div>
           <div>
@@ -133,7 +133,7 @@ export function Footer() {
               <MapPin size={13} /> Inscripción: 12 y 19 de diciembre de 2026 · Club de Baloncesto Fraigcomar
             </p>
             <p style={{ margin: 0 }}>
-              <MapPin size={13} /> Entrega de uniformes y documentos: 23 de enero de 2027 · Colegio Universitario de San Juan
+              <MapPin size={13} /> Uniformes de 6 a 16 años el 23 de enero de 2027 y de 17 a 19 años el 24 de abril de 2027.
             </p>
           </div>
         </div>

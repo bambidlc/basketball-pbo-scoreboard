@@ -44,7 +44,7 @@ export function createOdoo({ url, apiKey, db, timeoutMs = 25000, maxRetries = 4 
         if (response.ok && payload !== undefined) return payload;
         if (response.ok && payload === undefined) throw new OdooError(`${model}.${method}: Odoo returned a non-JSON maintenance or login page instead of API data.`, 503);
         const message = payload?.message || payload?.error?.message || `HTTP ${response.status}`;
-        if (!RETRYABLE.has(response.status) || attempt === maxRetries || (method === "create" && response.status !== 429 && response.status !== 503)) {
+        if (method === "send" || !RETRYABLE.has(response.status) || attempt === maxRetries || (method === "create" && response.status !== 429 && response.status !== 503)) {
           throw new OdooError(`${model}.${method}: ${message}`, response.status);
         }
         const retryAfter = Number(response.headers.get("retry-after"));
@@ -54,7 +54,7 @@ export function createOdoo({ url, apiKey, db, timeoutMs = 25000, maxRetries = 4 
         if (error instanceof OdooError) throw error;
         lastError = error;
         // A create whose answer got lost may have gone through: repeating it would duplicate the record.
-        if (method === "create") break;
+        if (method === "create" || method === "send") break;
         if (attempt === maxRetries) break;
         await sleep(Math.min(8000, 600 * 2 ** attempt));
       } finally {

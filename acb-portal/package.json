@@ -22,7 +22,8 @@
     "lucide-react": "1.11.0",
     "pdf-lib": "1.17.1",
     "react": "19.2.5",
-    "react-dom": "19.2.5"
+    "react-dom": "19.2.5",
+    "sharp": "0.35.6"
   },
   "devDependencies": {
     "@types/node": "25.6.0",

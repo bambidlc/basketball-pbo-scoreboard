@@ -6,9 +6,8 @@ set of tournament rules (`shared/tournament.js`, `shared/validation.js`):
 1. **Registration portal** (this folder, deployed as its own Render web service).
    Everything starts at **`/mi-club`**: a club searches the clubs already in the portal and
    sees its status (email confirmed, missing profile fields, teams sent/approved, ACB
-   review). If it is there, it enters with the club's access email (plus a one-time
-   emailed code when `LOGIN_CODE_REQUIRED=1`) and goes on to complete what is missing; if not, it requests the club in the same page (club,
-   board, court, insurance and access email). Old `/registro` and `/entrar` links
+   review). A manager signs in with their own email and a six-digit
+   code to complete what is missing. Managers can also create their club on this page. Old `/registro` and `/entrar` links
    redirect there. Inside the portal the club completes every team: staff with
    federation cards, uniform colors, up to 13 players with sizes, school, grade,
    guardian e-signature, birth certificate and photo. It validates eligibility and the
@@ -27,15 +26,18 @@ scoreboard's `x_club` / `x_team` / `x_player` models.
 ## How registration works (no approval step)
 
 - **Create or activate a club in a minute**: name, town and one *encargado* with an email. The club is
-  active at once and the person lands in its portal. The rest of the profile (president, insurance,
+  activated when a manager verifies their email. The rest of the profile (president, insurance,
   court, colors) is a checklist they complete at their own pace.
 - **Duplicate guard** (`shared/clubMatch.js`, used by both the UI and `POST /api/register`): a name that
   looks like an existing club asks "¿Acaso este es su club?"; the person can still create it
   (`confirmNew`). An identical name or an email that already opens another club is refused with a way in.
 - **Several encargados per club** (`x_managers` JSON + `x_access_emails`): every one with an email opens
   the same portal. Removing one revokes their session immediately.
-- **Sign-in is the email alone** while `LOGIN_CODE_REQUIRED` is unset. The one-time-code flow is still in
-  the code for when the mail server is confirmed; set `LOGIN_CODE_REQUIRED=1` to turn it on.
+- **Verification** is required for all sign-ins. Each manager has an independent code that expires after
+  15 minutes or five failed attempts. Activation sends the tournament and court guides.
+- **Team confirmations** go to the verified manager submitting the team. Three editable PDFs cover
+  uniforms, the official list and carnet, and the game roster. Only the submitting manager can resend
+  to their verified email. Odoo stores a keyed digest in the private field `x_confirmation_key`. Raw uploads are excluded.
 - **Nothing is lost**: forms autosave, keep a copy on the device (localStorage) until the server has
   it, retry by themselves on a bad connection and resume after a refresh. Team saves carry a revision
   (`x_rev`) so two devices never overwrite each other silently. POSTs carry an idempotency key, so a
@@ -76,12 +78,11 @@ Environment variables (set them in the Render dashboard):
 | `ODOO_DB` | `pbopr` |
 | `ODOO_API_KEY` | API key of the Odoo user the portal acts as |
 | `SESSION_SECRET` | long random string (recommended) |
-| `PUBLIC_URL` | the portal's public URL, used in emails |
-| `ACB_NOTIFY_EMAIL` | optional: gets every new club request and a copy of every team submission |
+| `PUBLIC_URL` | `https://registros.acbpr.com` for email links |
+| `ACB_NOTIFY_EMAIL` | optional, new club requests only |
 | `MAIL_FROM` | optional, default `ACB Inscripciones <info@acbpr.com>`. Also used for replies |
 | `ACB_MAIL_SERVER_ID` | required for sending, the numeric Odoo outgoing server ID for `info@acbpr.com` |
 | `ACB_ALIAS_DOMAIN_ID` | required for sending, the numeric Odoo alias domain ID for `acbpr.com` |
-| `LOGIN_CODE_REQUIRED` | `1` to require the emailed 6-digit code at sign-in. Unset for now (the codes were not arriving): the club's access email alone opens its portal |
 
 Never set `DEV_LOGIN_CODES` in production. Emails (login codes, submission receipts) are
 sent through the ACB Microsoft 365 server in Odoo. Keep incoming mail in Outlook.

@@ -37,8 +37,9 @@ import { errorFor } from "../clubForm";
 import { usePortal } from "../portal";
 import { Link, navigate } from "../router";
 import { drafts } from "../session";
-import { useUploadDone } from "../uploads";
+import { useUploadDone, useUploads } from "../uploads";
 import {
+  deliveryInstructions,
   ADULT_SIZES,
   CATEGORIES,
   COACH_SHORTS_FEE,
@@ -168,6 +169,11 @@ export function TeamEditor({ id }: { id: number }) {
   const [certify, setCertify] = useState(false);
   const [certifyName, setCertifyName] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  type Delivery = "sent" | "queued" | "failed" | "existing" | "simulated";
+  const [delivery, setDelivery] = useState<Delivery>();
+  const [resending, setResending] = useState(false);
+  const pendingFiles = useUploads().some((job) => job.owner === "team" ? job.id === id :
+    job.owner === "player" && players.some((p) => p.id === job.id));
   const [loadError, setLoadError] = useState("");
 
   const teamRef = useRef(team);
@@ -312,6 +318,7 @@ export function TeamEditor({ id }: { id: number }) {
       );
       setOtherTeams(res.otherTeams);
       if (versionRef.current === version) {
+        dirtyRef.current = false;
         setDirty(false);
         drafts.clear(draftKey(id));
       }
@@ -345,10 +352,10 @@ export function TeamEditor({ id }: { id: number }) {
 
   // Autosave shortly after the last edit, and again by itself after a failed attempt.
   useEffect(() => {
-    if (!dirty || locked || conflict) return;
+    if (!dirty || locked || conflict || submitting) return;
     const timer = window.setTimeout(() => void save().catch(() => undefined), failuresRef.current ? 400 : 1800);
     return () => window.clearTimeout(timer);
-  }, [dirty, team, players, locked, conflict, retryTick, save]);
+  }, [dirty, team, players, locked, conflict, submitting, retryTick, save]);
 
   // Every edit is also written to this device right away: nothing typed is ever lost
   // to a refresh, a closed tab, a dead battery or a lost signal.
@@ -486,10 +493,13 @@ export function TeamEditor({ id }: { id: number }) {
       toast("Marque la certificación y escriba su nombre", "error");
       return;
     }
+    if (submitting || pendingFiles || conflict) return;
     setSubmitting(true);
     try {
+      if (savingRef.current) await savingRef.current;
       if (dirtyRef.current) await save();
-      await api.post(`/api/teams/${id}/submit`, { certify, certifyName });
+      const result = await api.post<{ delivery: Delivery }>(`/api/teams/${id}/submit`, { certify, certifyName, rev: revRef.current }, { timeoutMs: 90000 });
+      setDelivery(result.delivery);
       toast("¡Equipo enviado a la ACB!");
       await load();
       void refresh();
@@ -501,9 +511,24 @@ export function TeamEditor({ id }: { id: number }) {
     }
   };
 
+  const resendConfirmation = async () => {
+    setResending(true);
+    try {
+      const result = await api.post<{ delivery: Delivery }>(`/api/teams/${id}/confirmation`, {}, { timeoutMs: 90000 });
+      setDelivery(result.delivery);
+      if (result.delivery === "sent") toast("Reenviamos la confirmación con los tres PDF.");
+    } catch (error) {
+      toast((error as Error).message, "error");
+    } finally {
+      setResending(false);
+    }
+  };
+
   const reopen = async () => {
     try {
       await api.post(`/api/teams/${id}/reopen`);
+      setDelivery(undefined);
+      setCertify(false);
       await load();
       void refresh();
       toast("Ya puede editar. Al terminar, envíelo de nuevo.", "info");
@@ -675,7 +700,7 @@ export function TeamEditor({ id }: { id: number }) {
             disabled={locked}
           />
           <p className="field__hint" style={{ marginTop: 6 }}>
-            El pago se realiza presencialmente. Pago final: 23 de enero de 2027.
+            El pago se realiza presencialmente. {team.category >= 17 ? "Confirme la fecha del pago final con la ACB." : "El pago final vence el 23 de enero de 2027."}
           </p>
         </div>
         <TextArea label="Notas para la ACB" value={team.notes} onChange={(v) => setT("notes", v)} maxLength={2000} disabled={locked} placeholder="Información adicional sobre este equipo" />
@@ -957,7 +982,7 @@ export function TeamEditor({ id }: { id: number }) {
                       recordId={p.id}
                       field="x_birth_cert"
                       label="Certificado de nacimiento (copia)"
-                      hint="El original se entrega el 23 de enero"
+                      hint="Conserve el original para la entrega presencial"
                       fileName={p.birthCertName}
                       disabled={locked}
                       capture
@@ -1018,7 +1043,7 @@ export function TeamEditor({ id }: { id: number }) {
         </div>
         {validation.errors.length === 0 ? (
           <Alert kind="ok" title="Información completa">
-            {locked ? "Imprima los documentos y llévelos el 23 de enero con los certificados de nacimiento originales." : "Revise los avisos (si hay) y certifique para enviar."}
+            {locked ? deliveryInstructions(team.category) : "Revise los avisos (si hay) y certifique para enviar."}
           </Alert>
         ) : (
           <div style={{ display: "grid", gap: 14 }}>
@@ -1069,7 +1094,7 @@ export function TeamEditor({ id }: { id: number }) {
           </div>
           <div>
             <div className="h3">Documentos para imprimir</div>
-            <p>Generados con la información del equipo. Llévelos el 23 de enero con los certificados de nacimiento originales.</p>
+            <p>Generados con la información del equipo. {deliveryInstructions(team.category)}</p>
           </div>
         </div>
         <div className="docs-grid">
@@ -1127,7 +1152,9 @@ export function TeamEditor({ id }: { id: number }) {
             </Check>
             <TextField label="Nombre de quien certifica" required value={certifyName} onChange={setCertifyName} hint="Dirigente o presidente del club" />
           </div>
-          <button type="button" className="btn btn--primary btn--lg btn--block" style={{ marginTop: 16 }} disabled={submitting || validation.errors.length > 0} onClick={submit}>
+          <p className="small muted">La confirmación y los formularios completados se enviarán únicamente a <b>{me.me}</b>.</p>
+          {pendingFiles && <Alert kind="warn">Espere a que terminen las cargas o revise los archivos con errores antes de enviar.</Alert>}
+          <button type="button" className="btn btn--primary btn--lg btn--block" style={{ marginTop: 16 }} disabled={submitting || pendingFiles || conflict || validation.errors.length > 0} onClick={submit}>
             <Send /> {submitting ? "Enviando…" : "Enviar equipo a la ACB"}
           </button>
           {validation.errors.length > 0 && (
@@ -1207,7 +1234,7 @@ export function TeamEditor({ id }: { id: number }) {
                 <b>Enviado a la ACB</b>
                 <span className="small">Listo. Imprima los documentos en «Revisión y envío». ¿Necesita cambiar algo? Puede editarlo cuando quiera.</span>
               </div>
-              <button className="btn btn--ghost btn--sm" type="button" onClick={reopen}>
+              <button className="btn btn--ghost btn--sm" type="button" disabled={resending} onClick={reopen}>
                 <Pencil /> Editar equipo
               </button>
             </div>
@@ -1220,6 +1247,20 @@ export function TeamEditor({ id }: { id: number }) {
                 <span className="small">Para cualquier cambio, comuníquese con la ACB.</span>
               </div>
             </div>
+          )}
+          {locked && team.canResend && (
+            <section className="form-section" aria-live="polite">
+              <div className="h3">Confirmación y documentos</div>
+              {delivery === "failed"
+                ? <Alert kind="warn">Su inscripción quedó guardada. El correo falló. Puede reenviarlo sin volver a inscribir al equipo.</Alert>
+                : delivery === "sent" ? <Alert kind="ok">Enviamos la confirmación con los tres PDF a {me.me}. Revise también el correo no deseado.</Alert>
+                : delivery === "queued" ? <Alert kind="info">El correo está pendiente de confirmación. Espere unos minutos antes de reenviarlo.</Alert>
+                : null}
+              <p className="small">Hoja de uniformes, lista oficial con carnet y roster. Puede imprimirlos en «Revisión y envío» o recibirlos en <b>{me.me}</b>.</p>
+              <button type="button" className="btn btn--blue btn--sm" onClick={resendConfirmation} disabled={resending || submitting}>
+                <Send /> {resending ? "Enviando…" : "Reenviar los PDF a mi email"}
+              </button>
+            </section>
           )}
           {team.state === "changes" && (
             <div className="state-banner state-banner--changes">
@@ -1329,7 +1370,7 @@ export function TeamEditor({ id }: { id: number }) {
                     <span>{money(costs.total)}</span>
                   </div>
                   <div className="small muted">
-                    {team.paymentPlan === "full" ? "Pago total en la inscripción." : `Depósito de ${money(DEPOSIT_PER_TEAM)} en la inscripción; balance el 23 de enero.`}
+                    {team.paymentPlan === "full" ? "Pago total en la inscripción." : `Depósito de ${money(DEPOSIT_PER_TEAM)} en la inscripción. ${team.category >= 17 ? "Confirme el vencimiento con la ACB." : "Balance el 23 de enero."}`}
                   </div>
                 </div>
               </div>

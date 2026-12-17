@@ -10,10 +10,10 @@ import {
   eligibility,
 } from "./tournament.js";
 
-export const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+export const EMAIL_RE = /^(?!\.)(?!.*\.\.)[a-z0-9.!#$%&'*+\/=?^_`{}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}$/i;
 
 export function isEmail(value) {
-  return EMAIL_RE.test(String(value || "").trim());
+  return typeof value === "string" && value.trim().length <= 120 && EMAIL_RE.test(value.trim());
 }
 
 export function phoneDigits(value) {
@@ -59,7 +59,7 @@ export function parseManagers(value) {
       name: text(raw.name, 120),
       role: text(raw.role, 60),
       phone: text(raw.phone, 30),
-      email: text(raw.email, 120).toLowerCase(),
+      email: text(raw.email, 121).toLowerCase(),
     };
     if (!manager.name && !manager.phone && !manager.email) continue;
     // The same email twice is one person: keep the first.
@@ -245,7 +245,7 @@ export function validateTeam(team, players, { club = {}, otherTeams = [], files 
     if (!ALL_SIZES.includes(player.shirtSize)) perr("shirtSize", "talla de camiseta requerida");
     if (!ALL_SIZES.includes(player.pantsSize)) perr("pantsSize", "talla de pantalón requerida");
     if (!playerFiles[key]?.birthCert) {
-      warnings.push({ section: "jugadores", field: "birthCert", player: key, message: `${who}: suba copia del certificado de nacimiento (el original se entrega el 23 de enero)` });
+      warnings.push({ section: "jugadores", field: "birthCert", player: key, message: `${who}: suba copia del certificado de nacimiento (conserve el original para la entrega presencial)` });
     }
   });
 

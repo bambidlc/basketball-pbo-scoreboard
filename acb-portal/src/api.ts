@@ -104,7 +104,8 @@ const offlineMessage = () =>
     : "No pudimos conectar con el servidor. Lo que escribió sigue aquí; intente de nuevo en un momento.";
 
 async function request<T>(method: string, path: string, body?: unknown, options: Options = {}): Promise<T> {
-  const retries = options.retries ?? 4;
+  const auth = /^\/api\/(register|login|clubs\/\d+\/enter)/.test(path);
+  const retries = options.retries ?? (auth ? 0 : 4);
   const headers: Record<string, string> = { "X-Requested-With": "acb-portal" };
   if (body !== undefined) headers["Content-Type"] = "application/json";
   if (method === "POST") headers["X-Idempotency-Key"] = options.key || newKey();

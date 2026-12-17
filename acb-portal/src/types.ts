@@ -122,6 +122,7 @@ export type Team = TeamSummary & {
   /** Bumped by the server on every save (two devices editing the same team). */
   rev: number;
   certify: boolean;
+  canResend?: boolean;
   certifyName: string;
   certifyOn: string;
   notes: string;

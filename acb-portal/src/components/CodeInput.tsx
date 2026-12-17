@@ -1,7 +1,10 @@
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 
 export function CodeInput({ value, onChange, onComplete, disabled }: { value: string; onChange: (v: string) => void; onComplete?: (v: string) => void; disabled?: boolean }) {
   const refs = useRef<(HTMLInputElement | null)[]>([]);
+  useEffect(() => {
+    if (!disabled && !value) refs.current[0]?.focus();
+  }, [disabled, value]);
   const digits = Array.from({ length: 6 }, (_, i) => value[i] || "");
 
   const update = (next: string) => {

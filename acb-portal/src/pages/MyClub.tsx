@@ -73,7 +73,7 @@ function useOpenSession() {
 
 function useDirectory() {
   const [clubs, setClubs] = useState<DirectoryClub[] | null>(directoryCache?.clubs ?? null);
-  const [loginCode, setLoginCode] = useState(directoryCache?.loginCode ?? false);
+  const [loginCode, setLoginCode] = useState(directoryCache?.loginCode ?? true);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const load = useCallback(async () => {
@@ -97,52 +97,10 @@ function useDirectory() {
 }
 
 // ------------------------------------------------------------ pieces
-/** Email sign-in card used while the emailed codes are off (old /entrar?email= links land here). */
-function EnterWithEmail({ initialEmail, onBack }: { initialEmail: string; onBack: () => void }) {
-  const [email, setEmail] = useState(initialEmail);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const enter = async () => {
-    const value = email.trim().toLowerCase();
-    if (!isEmail(value)) return setError("Escriba el email de acceso del club.");
-    setBusy(true);
-    setError("");
-    try {
-      await signIn(value);
-      enterPortal();
-    } catch (e) {
-      setError((e as Error).message);
-      setBusy(false);
-    }
-  };
-  return (
-    <form
-      className="mc-access__form"
-      onSubmit={(e) => {
-        e.preventDefault();
-        void enter();
-      }}
-    >
-      <span className="mc-access__icon">
-        <Mail />
-      </span>
-      <h2 className="h2">Entre al portal</h2>
-      <p className="muted">Escriba su email (el de cualquier encargado del club) para continuar donde lo dejó.</p>
-      <EmailField label="Su email" value={email} onChange={setEmail} error={error || undefined} autoFocus={!initialEmail} />
-      <button className="btn btn--primary btn--lg btn--block" disabled={busy}>
-        {busy ? "Entrando…" : "Entrar al portal"} {!busy && <ArrowRight />}
-      </button>
-      <button type="button" className="link-back" onClick={onBack}>
-        <ArrowLeft /> Buscar mi club
-      </button>
-    </form>
-  );
-}
-
 const STEPS = [
-  { title: "Busque o cree su club", text: "Si no aparece, lo crea en un minuto. Sin esperar aprobación." },
-  { title: "Registre equipos y jugadores", text: "A su ritmo: se guarda solo y puede continuar otro día." },
-  { title: "Envíe e imprima", text: "Envíe cada equipo a la ACB e imprima sus documentos." },
+  { title: "Busque o cree su club", text: "Verifique su email con el código de 6 dígitos." },
+  { title: "Registre equipos y jugadores", text: "Se guarda automáticamente. Puede continuar otro día." },
+  { title: "Envíe e imprima", text: "Recibirá los formularios de cada equipo en su email." },
 ];
 
 /** One tap back in: an open session, or the email this device used last time. */
@@ -157,7 +115,9 @@ function WelcomeBack({ session, last, onForget }: { session: { id: number; name:
     setError("");
     try {
       await signIn(last!.email);
-      enterPortal();
+      const params = new URLSearchParams(window.location.search);
+      params.set("email", last!.email);
+      navigate(`/mi-club?${params}`);
     } catch (e) {
       setError((e as Error).message);
       setBusy(false);
@@ -455,13 +415,11 @@ function SearchView({
 function ClubView({
   club,
   loading,
-  loginCode,
   onBack,
   onClaim,
 }: {
   club: DirectoryClub | undefined;
   loading: boolean;
-  loginCode: boolean;
   onBack: () => void;
   onClaim: (id: number) => void;
 }) {
@@ -496,20 +454,6 @@ function ClubView({
     );
   }
 
-  const send = async () => {
-    setSending(true);
-    setError("");
-    try {
-      const result = await api.post<{ emailHint: string }>(`/api/clubs/${club.id}/code`);
-      setSent(result.emailHint || club.emailHint);
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setSending(false);
-    }
-  };
-
-  // While codes are off, the club's access email alone opens its portal.
   const enter = async () => {
     const value = email.trim().toLowerCase();
     if (!isEmail(value)) return setError("Escriba su email (el de un encargado del club).");
@@ -517,7 +461,8 @@ function ClubView({
     setError("");
     try {
       await signIn(value, club.id);
-      enterPortal();
+      setSent(value);
+      setSending(false);
     } catch (e) {
       setError((e as Error).message);
       setSending(false);
@@ -578,7 +523,7 @@ function ClubView({
               </div>
             ) : (
               <div className="mc-todo mc-todo--done">
-                <b>¡Todo enviado!</b> Imprima los documentos de cada equipo y llévelos el sábado 23 de enero de 2027.
+                <b>¡Todo enviado!</b> Imprima los documentos de cada equipo y revise las fechas de entrega de su categoría.
               </div>
             )}
           </section>
@@ -602,7 +547,7 @@ function ClubView({
                   <a href="tel:+17876324848">787-632-4848</a>.
                 </p>
               </div>
-            ) : !loginCode ? (
+            ) : !sent ? (
               <form
                 className="mc-access__form"
                 onSubmit={(e) => {
@@ -615,37 +560,20 @@ function ClubView({
                 </span>
                 <div className="h3">¿Es su club?</div>
                 <p>
-                  Entre para continuar donde lo dejó. Escriba su email: <b>{hints.join(" · ")}</b>
+                  Enviaremos un código de 6 dígitos a su email de encargado. <b>{hints.join(" · ")}</b>
                 </p>
                 <EmailField label="Su email" value={email} onChange={setEmail} error={error || undefined} />
                 <button className="btn btn--primary btn--lg btn--block" disabled={sending}>
-                  {sending ? "Entrando…" : "Entrar al portal"} {!sending && <ArrowRight />}
+                  {sending ? "Enviando…" : "Enviar código"} {!sending && <ArrowRight />}
                 </button>
                 <p className="small mc-access__help">
                   ¿Su email no está entre los encargados? Pídale a un encargado que lo añada en «Perfil del club», o llame a la ACB (Prof. Bobby Ramírez)
                   al <a href="tel:+17876324848">787-632-4848</a>.
                 </p>
               </form>
-            ) : !sent ? (
-              <>
-                <span className="mc-access__icon">
-                  <Mail />
-                </span>
-                <div className="h3">¿Es su club?</div>
-                <p>
-                  Entre para completar lo que falta. Enviaremos un código de 6 dígitos al email de acceso del club: <b>{club.emailHint}</b>
-                </p>
-                {error && <Alert kind="error">{error}</Alert>}
-                <button type="button" className="btn btn--primary btn--lg btn--block" onClick={send} disabled={sending}>
-                  {sending ? "Enviando…" : "Enviar código"} {!sending && <ArrowRight />}
-                </button>
-                <p className="small mc-access__help">
-                  ¿Ya no usa ese email? Llame a la ACB (Prof. Bobby Ramírez) al <a href="tel:+17876324848">787-632-4848</a> para actualizarlo.
-                </p>
-              </>
             ) : (
               <VerifyCode
-                target={{ clubId: club.id }}
+                target={{ email: sent }}
                 shownEmail={sent}
                 title="Escriba su código"
                 intro="Lo enviamos a"
@@ -743,13 +671,7 @@ export function MyClub() {
   }, [view, reload]);
 
   let content;
-  if (view === "verify" && !loginCode) {
-    content = (
-      <div className="mc-card mc-card--narrow">
-        <EnterWithEmail initialEmail={email} onBack={() => go()} />
-      </div>
-    );
-  } else if (view === "verify") {
+  if (view === "verify") {
     content = (
       <div className="mc-card mc-card--narrow">
         <VerifyCode
@@ -772,7 +694,6 @@ export function MyClub() {
       <ClubView
         club={selected}
         loading={!clubs || loading}
-        loginCode={loginCode}
         onBack={() => go()}
         onClaim={(id) => go({ solicitar: "1", club: String(id) })}
       />
@@ -787,7 +708,7 @@ export function MyClub() {
         clubs={clubs || []}
         onCancel={() => (clubId ? go({ club: String(clubId) }) : go())}
         loginCode={loginCode}
-        onSubmitted={(value, signedIn, created) => (signedIn ? enterPortal(created) : go({ email: value, nuevo: "1" }))}
+        onSubmitted={(value, signedIn, created) => (signedIn ? enterPortal(created) : go({ email: value, nuevo: created ? "1" : "" }))}
         onShowClub={(id) => go({ club: String(id) })}
       />
     );
@@ -796,7 +717,6 @@ export function MyClub() {
       <ClubView
         club={selected}
         loading={!clubs || loading}
-        loginCode={loginCode}
         onBack={() => go()}
         onClaim={(id) => go({ solicitar: "1", club: String(id) })}
       />

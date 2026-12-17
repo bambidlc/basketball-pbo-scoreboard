@@ -34,7 +34,7 @@ const EXPORT = process.argv.includes("--export");
 /** Public URLs of the editable PDF attachments on Odoo, written on publish. */
 const DOCS_JSON = path.join(here, "data/odoo-docs.json");
 const WEBSITE_ID = Number(env.ACB_WEBSITE_ID || 2);
-const PORTAL_URL = String(env.PORTAL_URL || "https://acb-portal.onrender.com").replace(/\/+$/, "");
+const PORTAL_URL = String(env.PORTAL_URL || "https://registros.acbpr.com").replace(/\/+$/, "");
 const ARCHIVE_URL = String(env.ACB_ARCHIVE_URL || "https://www.acbpr.com").replace(/\/+$/, "");
 const DOCS_DIR = path.join(root, "output/pdf");
 

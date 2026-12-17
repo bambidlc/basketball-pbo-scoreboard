@@ -170,6 +170,7 @@ export const TEAM = {
       ],
     }),
     f("x_admin_feedback", "Comentarios de ACB al club", "text", { portal: "r" }),
+    f("x_confirmation_key", "Clave del destinatario de la confirmación", "char", { copied: false }),
     f("x_submitted_on", "Enviado el", "datetime", { portal: "r" }),
     f("x_certify", "Certificación Regla 3", "boolean", { portal: "r" }),
     f("x_certify_name", "Certificado por", "char", { portal: "r" }),

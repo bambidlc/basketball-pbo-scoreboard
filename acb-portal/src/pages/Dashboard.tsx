@@ -224,7 +224,7 @@ export function Dashboard() {
               <div>
                 <b>¡Listo! Su club ya está en el portal.</b>
                 <span>
-                  No hay que esperar aprobación: agregue su primer equipo ahora o vuelva cuando quiera con su email. Todo lo que escriba se guarda solo.
+                  Agregue su primer equipo o vuelva después con su email y un código de acceso. Guardamos sus cambios automáticamente.
                 </span>
               </div>
               <button type="button" className="icon-btn" onClick={() => setWelcome(false)} aria-label="Cerrar">
@@ -363,7 +363,8 @@ export function Dashboard() {
               <ul className="reqs" style={{ fontSize: 15 }}>
                 <li>Imprima desde cada equipo la Hoja de Uniformes, la Lista Oficial, el Carnet y el Roster (3 copias).</li>
                 <li>Lleve los certificados de nacimiento ORIGINALES y las copias de las tarjetas federativas.</li>
-                <li>Entrega y pago final: sábado 23 de enero de 2027, 1:00 – 4:00 PM, Colegio Universitario de San Juan.</li>
+                <li>Entrega y pago final de 6 a 16 años el sábado 23 de enero de 2027, 1:00 – 4:00 PM, Colegio Universitario de San Juan.</li>
+                <li>Entrega de uniformes de 17 a 19 años el sábado 24 de abril de 2027.</li>
                 <li>La ACB le dejará comentarios en el portal si un equipo requiere cambios.</li>
               </ul>
             </div>

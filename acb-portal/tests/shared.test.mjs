@@ -65,6 +65,11 @@ test("website pages are generated for every banner button", () => {
   for (const url of ["/", "/itinerarios", "/tabla-de-posiciones", "/cuartos-de-final", "/todos-vs-todos", "/secciones-y-divisiones", "/canchas", "/campeones", "/resoluciones", "/directiva", "/documentos", "/reglamento", "/fotos"]) {
     assert.ok(urls.includes(url), `missing ${url}`);
   }
+  for (const page of pages) {
+    assert.ok(page.html.includes("https://portal.example/mi-club"));
+    assert.doesNotMatch(page.html, /subir (el )?carnet/i);
+  }
+  assert.match(pages.find((p) => p.url === "/inscripcion").html, /código de 6 dígitos/);
   const canchas = pages.find((p) => p.url === "/canchas").html;
   assert.ok(canchas.includes("Cancha &amp; Coliseo") && canchas.includes("Calle &lt;1&gt;"), "court data must be XML-escaped");
   assert.equal(esc('a&b<"c">'), "a&amp;b&lt;&quot;c&quot;&gt;");

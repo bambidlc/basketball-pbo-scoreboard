@@ -4,10 +4,9 @@ import { api } from "../api";
 import { clearPortalCache } from "../portal";
 import { navigate, useLocation } from "../router";
 import { CodeInput } from "./CodeInput";
-import { Alert } from "./ui";
+import { Alert, toast } from "./ui";
 
-/** Who the code was sent to: a club picked from the directory, or an email typed by the club. */
-export type CodeTarget = { clubId: number } | { email: string };
+export type CodeTarget = { email: string };
 
 const RESEND_SECONDS = 30;
 
@@ -46,10 +45,11 @@ export function VerifyCode({
     setBusy(true);
     setError("");
     try {
-      await api.post("/api/login/verify", { ...target, code: value });
+      const result = await api.post<{ activated: boolean; welcome?: string }>("/api/login/verify", { ...target, code: value });
+      if (result.welcome === "failed") toast("Club activado. No pudimos enviar las guías. Puede descargarlas desde Documentos.", "info");
       clearPortalCache();
       const next = new URLSearchParams(search).get("next");
-      navigate(next && next.startsWith("/portal") ? next : "/portal", { replace: true });
+      navigate(next && next.startsWith("/portal") ? next : result.activated ? "/portal?bienvenida=1" : "/portal", { replace: true });
     } catch (e) {
       setError((e as Error).message);
       setCode("");
@@ -58,15 +58,18 @@ export function VerifyCode({
   };
 
   const resend = async () => {
+    setBusy(true);
+    setCode("");
     setError("");
     setNotice("");
     try {
-      if ("clubId" in target) await api.post(`/api/clubs/${target.clubId}/code`);
-      else await api.post("/api/login/request", { email: target.email });
+      await api.post("/api/login/request", { email: target.email });
       setNotice("Le enviamos un código nuevo. El anterior ya no funciona.");
       setWait(RESEND_SECONDS);
     } catch (e) {
       setError((e as Error).message);
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -93,7 +96,7 @@ export function VerifyCode({
         <button type="button" className="btn btn--ghost btn--sm" onClick={onBack}>
           <ArrowLeft /> {backLabel}
         </button>
-        <button type="button" className="btn btn--ghost btn--sm" onClick={resend} disabled={wait > 0}>
+        <button type="button" className="btn btn--ghost btn--sm" onClick={resend} disabled={busy || wait > 0}>
           <RotateCcw /> {wait > 0 ? `Reenviar en ${wait}s` : "Reenviar código"}
         </button>
       </div>

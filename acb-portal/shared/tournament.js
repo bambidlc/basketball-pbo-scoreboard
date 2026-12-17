@@ -171,7 +171,7 @@ export const KEY_DATES = [
   {
     id: "entrega",
     date: "2027-01-23",
-    title: "Entrega de uniformes y documentos · pago final",
+    title: "Entrega y pago final de 6 a 16 años",
     when: "Sábado 23 de enero de 2027 · 1:00 – 4:00 PM",
     where: "Colegio Universitario de San Juan · Ave. José Oliver #180, San Juan",
     detail: "Categorías 6 – 16 años. Traer certificados de nacimiento ORIGINALES y copias de tarjetas federativas.",
@@ -201,6 +201,12 @@ export const KEY_DATES = [
     detail: "Categorías 17, 18 y 19 años.",
   },
 ];
+
+export function deliveryInstructions(category) {
+  return Number(category) >= 17
+    ? "La entrega de uniformes de 17 a 19 años será el sábado 24 de abril de 2027. Confirme con la ACB el lugar y la fecha de entrega de los documentos originales."
+    : "Lleve los documentos impresos y los certificados de nacimiento originales el sábado 23 de enero de 2027, de 1:00 a 4:00 p. m., al Colegio Universitario de San Juan.";
+}
 
 /** Season calendar, grouped the way the official document groups it. */
 export const CALENDAR = [
